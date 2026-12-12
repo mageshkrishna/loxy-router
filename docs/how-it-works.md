@@ -58,7 +58,7 @@ on the next best one.
 
 ## Architecture
 
-<p align="center"><img src="../loxyrouter.png" alt="LoxyRouter architecture" width="760"></p>
+<p align="center"><img src="architecture.svg" alt="LoxyRouter architecture" width="900"></p>
 
 A background scraper reads each backend's `/api/ps` (Ollama) or `/metrics` (vLLM) every 2 s into an in-memory
 store. The scheduler reads from that store. Backends need no changes.

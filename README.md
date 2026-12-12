@@ -11,11 +11,7 @@ Put it in front of several Ollama or vLLM machines. It sends every request to th
 
 </div>
 
-```
-your app  ──►  LoxyRouter :8080  ──►  GPU 1 (Ollama)
-                                 ──►  GPU 2 (Ollama)
-                                 ──►  GPU 3 (vLLM)
-```
+<p align="center"><img src="docs/architecture.svg" alt="LoxyRouter architecture: your app sends requests to LoxyRouter, which runs intake, an admission gate, a scheduler and a proxy, reads live GPU state, and forwards each request to the best of your Ollama or vLLM GPU servers" width="900"></p>
 
 Your app changes one URL. LoxyRouter decides which GPU gets each request.
 
@@ -119,13 +115,38 @@ Tell me what you found and changed at each step.
 
 ---
 
-## What else it does
+## All features
 
-- **Protects GPUs:** stops sending work to a GPU above 90% memory, before it crashes.
-- **Handles overload:** priority queues (`interactive` > `batch` > `background`), then a fast 503 instead of a meltdown.
-- **Recovers from failures:** if a backend dies, the request retries on the next best one.
-- **Shows what it's doing:** Prometheus `/metrics` and a live `/status` page.
-- **Stays simple:** one Go binary. No database, no Kubernetes, no sidecar.
+**Routing: which GPU gets the request**
+
+| Feature | What it means |
+|---|---|
+| **Model-aware routing** | Sends the request to a GPU that already has the model loaded, so you skip the 25–120 s load. |
+| **Prompt-aware routing** (new) | Requests that start with the same prompt go to the GPU that already cached it, so the first token arrives sooner. |
+| **Conversation pinning** | Send `X-Conversation-Id` and every turn of a chat goes to the same GPU. |
+| **Learns real speed** | Measures how fast each GPU generates tokens and prefers faster ones. One slow cold load doesn't count against a GPU. |
+| **Smart spillover** | If the GPU with the model is overloaded, it's cheaper to load the model on an idle GPU, so LoxyRouter does that. |
+
+**Safety: keeping GPUs alive**
+
+| Feature | What it means |
+|---|---|
+| **Memory guard** | Stops sending work to a GPU above 90% memory (or 90% KV cache on vLLM) before it crashes. |
+| **Hard limits per GPU** | `max_concurrent` is a real ceiling, even when many requests arrive at once. |
+| **Priority queues** | When every GPU is full, `interactive` requests go before `batch` and `background`. Past the queue limit, a fast 503. |
+| **Automatic failover** | If a GPU is unreachable, the request retries on the next best one. |
+| **Graceful shutdown** | On restart it finishes streaming answers already in progress before exiting. |
+
+**Operations: easy to run**
+
+| Feature | What it means |
+|---|---|
+| **Drop-in** | Speaks the OpenAI (`/v1`) and Ollama (`/api`) APIs and never rewrites your request. |
+| **Zero config to start** | Finds Ollama on localhost by itself. |
+| **Monitoring** | Prometheus `/metrics`, a live `/status` page, and a count of why each request went where it did. |
+| **Auth both ways** | API keys for your clients, and a separate key for your GPU servers. Client keys never leak through. |
+| **Custom routing** | Override placement for any model with a one-method Go plugin (`SchedulerPlugin`). |
+| **One binary** | No database, no Kubernetes, no sidecar. Also ships as a Docker image. |
 
 Running several GPUs in one box with Ollama? See [`examples/multi-gpu-ollama`](examples/multi-gpu-ollama).
 
