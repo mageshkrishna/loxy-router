@@ -15,6 +15,7 @@ import (
 type Metrics struct {
 	mu       sync.Mutex
 	requests map[requestKey]int64
+	routes   map[string]int64
 }
 
 type requestKey struct {
@@ -23,7 +24,7 @@ type requestKey struct {
 }
 
 func NewMetrics() *Metrics {
-	return &Metrics{requests: make(map[requestKey]int64)}
+	return &Metrics{requests: make(map[requestKey]int64), routes: make(map[string]int64)}
 }
 
 // IncRequest records one completed (forwarded) request with its HTTP status.
@@ -35,6 +36,26 @@ func (m *Metrics) IncRequest(backend string, status int) {
 	m.mu.Lock()
 	m.requests[requestKey{backend, status}]++
 	m.mu.Unlock()
+}
+
+// IncRoute records which routing rule placed a request. Nil-safe like IncRequest.
+func (m *Metrics) IncRoute(reason string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.routes[reason]++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) routeSnapshot() map[string]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]int64, len(m.routes))
+	for k, v := range m.routes {
+		out[k] = v
+	}
+	return out
 }
 
 func (m *Metrics) snapshot() map[requestKey]int64 {
@@ -148,6 +169,13 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 		for _, k := range keys {
 			fmt.Fprintf(&b, "scheduler_requests_total{backend=%q,status=\"%d\"} %d\n",
 				k.backend, k.status, snap[k])
+		}
+
+		b.WriteString("# HELP scheduler_route_decisions_total Requests placed, by the rule that chose the backend (plugin, affinity, prefix, score)\n")
+		b.WriteString("# TYPE scheduler_route_decisions_total counter\n")
+		routes := metrics.routeSnapshot()
+		for _, reason := range []string{RoutePlugin, RouteAffinity, RoutePrefix, RouteScore} {
+			fmt.Fprintf(&b, "scheduler_route_decisions_total{reason=%q} %d\n", reason, routes[reason])
 		}
 
 		w.Write([]byte(b.String()))

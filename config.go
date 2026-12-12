@@ -23,6 +23,9 @@ type Config struct {
 	// Queue sets per-priority queue-length limits used by admission control.
 	Queue QueueConfig `yaml:"queue"`
 
+	// Prefix tunes prefix-cache-aware routing (on by default).
+	Prefix PrefixConfig `yaml:"prefix_routing"`
+
 	// Timeouts bound the network deadlines that protect against hung connections.
 	Timeouts TimeoutConfig `yaml:"timeouts"`
 }

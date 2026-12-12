@@ -50,6 +50,7 @@ func main() {
 	// no separate on/off switch to forget.
 	gate.SetLimitFunc(pool.TotalConcurrency)
 	sched := NewScheduler(pool, store, conv)
+	sched.SetPrefixConfig(cfg.Prefix)
 	metrics := NewMetrics()
 	proxy := NewProxy(sched, gate, metrics, cfg.responseHeaderTimeout())
 

@@ -26,6 +26,7 @@ type clientRequest struct {
 	model          string
 	conversationID string
 	priority       Priority
+	prefixKey      uint64 // fingerprint of the prompt's leading bytes; 0 = none
 }
 
 // classify reads the routing attributes from r and returns the raw request body
@@ -33,7 +34,10 @@ type clientRequest struct {
 // consumed and closed; callers forward the returned bytes instead. It returns an
 // error if the body cannot be read fully (e.g. it exceeds a MaxBytesReader cap),
 // so the caller can reject oversized requests instead of buffering them.
-func classify(r *http.Request) (clientRequest, []byte, error) {
+//
+// prefixBytes is how much of the prompt to fingerprint for prefix-cache routing;
+// 0 skips fingerprinting.
+func classify(r *http.Request, prefixBytes int) (clientRequest, []byte, error) {
 	req := clientRequest{
 		priority:       parsePriority(r.Header.Get(headerPriority)),
 		conversationID: strings.TrimSpace(r.Header.Get(headerConversationID)),
@@ -49,11 +53,10 @@ func classify(r *http.Request) (clientRequest, []byte, error) {
 		body = b
 	}
 
-	var payload struct {
-		Model string `json:"model"`
-	}
+	var payload promptPayload
 	_ = json.Unmarshal(body, &payload) // a missing/!JSON body just yields an empty model.
 	req.model = normalizeModel(payload.Model)
+	req.prefixKey = prefixKey(payload, req.model, prefixBytes)
 
 	return req, body, nil
 }
