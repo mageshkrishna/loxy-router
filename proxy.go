@@ -56,7 +56,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Cap the body before buffering it so an oversized request can't OOM us.
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	req, body, err := classify(r)
+	req, body, err := classify(r, p.sched.prefixBytes())
 	if err != nil {
 		slog.Warn("rejected oversized/unreadable body", "path", r.URL.Path, "err", err.Error())
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
@@ -76,7 +76,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tried := map[string]bool{}
 	retries := 0
 	for {
-		backend, err := p.sched.PickExcluding(req, tried)
+		backend, reason, err := p.sched.PickWithReason(req, tried)
 		if err != nil {
 			slog.Warn("no backend", "model", req.model, "err", err.Error(), "retries", retries)
 			writeJSONError(w, http.StatusServiceUnavailable, "no available backend")
@@ -91,6 +91,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !backend.tryReserve() {
 			continue
 		}
+		p.metrics.IncRoute(reason)
 		resp, ferr := p.forward(r, backend, body)
 		if ferr != nil {
 			backend.decInflight()

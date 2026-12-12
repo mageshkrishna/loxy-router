@@ -42,6 +42,26 @@ type Scheduler struct {
 	store  *StateStore
 	conv   *ConversationStore
 	plugin SchedulerPlugin // optional — nil means built-in logic only
+	prefix PrefixConfig
+}
+
+// Routing reasons, exported as loxy_route_decisions_total{reason=...}.
+const (
+	RoutePlugin   = "plugin"
+	RouteAffinity = "affinity"
+	RoutePrefix   = "prefix"
+	RouteScore    = "score"
+)
+
+// SetPrefixConfig configures prefix-cache-aware routing.
+func (s *Scheduler) SetPrefixConfig(c PrefixConfig) { s.prefix = c }
+
+// prefixBytes is how much of each prompt classify should fingerprint (0 = off).
+func (s *Scheduler) prefixBytes() int {
+	if s.prefix.Disabled {
+		return 0
+	}
+	return s.prefix.bytes()
 }
 
 func NewScheduler(pool *BackendPool, store *StateStore, conv *ConversationStore, plugins ...SchedulerPlugin) *Scheduler {
@@ -64,7 +84,9 @@ func (s *Scheduler) Pick(req clientRequest) (*Backend, error) {
 //  1. Plugin override (if registered)
 //  2. Session affinity — stick to the backend holding this conversation's KV cache
 //     (only when that backend is still warm and VRAM-safe)
-//  3. Weighted score — every remaining safe backend gets a score that models
+//  3. Prefix affinity — send requests sharing a prompt prefix to the backend
+//     whose prefix cache holds it (bounded by load skew; see prefix.go)
+//  4. Weighted score — every remaining safe backend gets a score that models
 //     expected time-to-first-token; highest score wins.
 //
 // Score formula: 1 / expectedMs, where reqMs = expectedTokens × perTokenMs:
@@ -77,6 +99,12 @@ func (s *Scheduler) Pick(req clientRequest) (*Backend, error) {
 // loaded backends but routes to a cold-but-idle backend when the warm one is
 // overloaded enough that the swap penalty is cheaper than waiting in queue.
 func (s *Scheduler) PickExcluding(req clientRequest, exclude map[string]bool) (*Backend, error) {
+	b, _, err := s.PickWithReason(req, exclude)
+	return b, err
+}
+
+// PickWithReason is PickExcluding that also reports which rule chose the backend.
+func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (*Backend, string, error) {
 	model := normalizeModel(req.model)
 
 	all := s.pool.Available(model)
@@ -91,18 +119,18 @@ func (s *Scheduler) PickExcluding(req clientRequest, exclude map[string]bool) (*
 	}
 
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("%w for model %q", ErrNoBackend, model)
+		return nil, "", fmt.Errorf("%w for model %q", ErrNoBackend, model)
 	}
 
 	if s.plugin != nil {
 		name, err := s.plugin.Pick(model, candidates)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if name != "" {
 			for _, b := range candidates {
 				if b.Name == name {
-					return b, nil
+					return b, RoutePlugin, nil
 				}
 			}
 		}
@@ -111,10 +139,17 @@ func (s *Scheduler) PickExcluding(req clientRequest, exclude map[string]bool) (*
 	// Session affinity: route back to the sticky backend only when it still has
 	// the model warm and is VRAM-safe. A cold backend's KV cache is already gone.
 	if b := s.affinityPick(req, model, candidates); b != nil {
-		return b, nil
+		return b, RouteAffinity, nil
 	}
 
-	return s.pick(model, candidates)
+	// Prefix affinity: requests sharing a prompt prefix go to the backend whose
+	// KV cache already holds it, unless that backend is notably busier.
+	if b := s.prefixPick(req, model, candidates); b != nil {
+		return b, RoutePrefix, nil
+	}
+
+	b, err := s.pick(model, candidates)
+	return b, RouteScore, err
 }
 
 // affinityPick returns the sticky backend for req's conversation if it is among
@@ -186,12 +221,7 @@ func (s *Scheduler) score(b *Backend, model string) float64 {
 	// mistaken for a slow one.
 	reqMs := float64(expectedTokens) * float64(perTok)
 
-	// Use whichever load measure is larger: our inflight counter (reliable for
-	// Ollama) or the queue depth reported by the backend (accurate for vLLM).
-	load := int64(st.QueueDepth)
-	if inf := b.Inflight(); inf > load {
-		load = inf
-	}
+	load := s.load(b)
 
 	var expectedMs float64
 	if s.isWarm(b, model) {
@@ -246,4 +276,15 @@ func (s *Scheduler) isWarm(b *Backend, model string) bool {
 		}
 	}
 	return false
+}
+
+// load is the backend's current work: the larger of our own inflight counter
+// (reliable for Ollama) and the queue depth the backend reports (accurate for vLLM).
+func (s *Scheduler) load(b *Backend) int64 {
+	st, _ := s.store.Get(b.Name)
+	load := int64(st.QueueDepth)
+	if inf := b.Inflight(); inf > load {
+		load = inf
+	}
+	return load
 }

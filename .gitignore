@@ -35,3 +35,7 @@ config.local.yaml
 
 # Logs
 *.log
+
+# benchmark build artifact
+bench/modal/loxy-router
+__pycache__/

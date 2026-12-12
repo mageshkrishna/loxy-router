@@ -6,19 +6,22 @@ picking the wrong one costs you either an afternoon or a 70-second model
 reload on every other request. Short version: **match the tool to your
 topology**, then to your features.
 
-| | nginx / HAProxy | [llama-swap](https://github.com/mostlygeek/llama-swap) | [Olla](https://github.com/thushan/olla) | [LiteLLM](https://github.com/BerriAI/litellm) | LoxyRouter |
-|---|---|---|---|---|---|
-| Built for | generic HTTP balancing | **one machine**, many models: spawns/swaps the inference process on demand | proxying + failover across local inference backends | unified API over 100+ cloud & local providers; keys, budgets, quotas | **N instances**, many models: route to where the model is already loaded |
-| Knows what's in VRAM | no | yes (it loaded it) | no | no | **yes** — polls `/api/ps` (Ollama) and `/metrics` (vLLM) |
-| Avoids cold loads across instances | no — scatters requests, forces reloads | n/a (single host) | no — balances by priority / round-robin / least-connections | no | **yes** — warmth-aware scoring; cold-routes only when the swap is provably cheaper than the warm queue |
-| VRAM-overload protection | no | TTL-based unload | no | no | guard: fast 503 *before* the backend OOMs |
-| Routing signal | connections / requests | requested model name | health + connection counts | provider config, cost rules, fallbacks | warmth + measured decode ms/token + live queue depth |
-| Multi-turn KV-cache affinity | cookie/IP hash (model-blind) | n/a | no | no | yes — `X-Conversation-Id` pins to the backend holding the cache |
-| Manages backend processes | no | **yes** — starts/stops them for you | no | no | no — backends run however you run them |
-| Backends | anything HTTP | any local OpenAI/Anthropic-compatible server it can spawn | Ollama, llama.cpp, vLLM, LM Studio, SGLang, more | 100+ incl. OpenAI/Anthropic/Bedrock + local | Ollama, vLLM (generic OpenAI type planned) |
-| Cloud providers / virtual API keys / spend tracking | no | no | no | **yes** — its home turf | no, deliberately |
-| Runtime | C, battle-tested | one Go binary | one Go binary | Python + optional Postgres/Redis | one Go binary, in-memory state |
-| Horizontal scaling of the proxy itself | yes | single instance | yes | yes (with DB) | **single instance for now** |
+| | nginx / HAProxy | [llama-swap](https://github.com/mostlygeek/llama-swap) | [Olla](https://github.com/thushan/olla) | [LiteLLM](https://github.com/BerriAI/litellm) | [OpenZiti llm-gateway](https://github.com/openziti/llm-gateway) | LoxyRouter |
+|---|---|---|---|---|---|---|
+| Built for | generic HTTP balancing | **one machine**, many models: spawns/swaps the inference process on demand | proxying + failover across local inference backends | unified API over 100+ cloud & local providers; keys, budgets, quotas | weighted round-robin + semantic routing across Ollama; optionally routes to OpenAI/Anthropic | **N instances**, many models: route to where the model is already loaded |
+| Knows what's in VRAM | no | yes (it loaded it) | no | no | no | **yes** — polls `/api/ps` (Ollama) and `/metrics` (vLLM) |
+| Avoids cold loads across instances | no — scatters requests, forces reloads | n/a (single host) | no — balances by priority / round-robin / least-connections | no | no — weighted round-robin does not check warmth | **yes** — warmth-aware scoring; cold-routes only when the swap is provably cheaper than the warm queue |
+| VRAM-overload protection | no | TTL-based unload | no | no | no | guard: fast 503 *before* the backend OOMs |
+| Routing signal | connections / requests | requested model name | health + connection counts | provider config, cost rules, fallbacks | weights + model name prefix + semantic content | warmth + measured decode ms/token + live queue depth |
+| Semantic routing (route by request content) | no | no | no | no | **yes** — configurable rules per task type | no |
+| Multi-turn KV-cache affinity | cookie/IP hash (model-blind) | n/a | no | no | no | yes — `X-Conversation-Id` pins to the backend holding the cache |
+| Weighted backends | yes (nginx upstream) | n/a | no | no | **yes** | no — warmth score replaces static weights |
+| Manages backend processes | no | **yes** — starts/stops them for you | no | no | no | no — backends run however you run them |
+| Backends | anything HTTP | any local OpenAI/Anthropic-compatible server it can spawn | Ollama, llama.cpp, vLLM, LM Studio, SGLang, more | 100+ incl. OpenAI/Anthropic/Bedrock + local | Ollama + OpenAI + Anthropic | Ollama, vLLM (generic OpenAI type planned) |
+| Cloud providers / virtual API keys / spend tracking | no | no | no | **yes** — its home turf | partial — routes to OpenAI/Anthropic, no key management | no, deliberately |
+| Zero-trust networking (no open ports) | no | no | no | no | **yes** — via zrok/OpenZiti | no |
+| Runtime | C, battle-tested | one Go binary | one Go binary | Python + optional Postgres/Redis | one Go binary | one Go binary, in-memory state |
+| Horizontal scaling of the proxy itself | yes | single instance | yes | yes (with DB) | single instance | **single instance for now** |
 
 ## Which one should you run?
 
@@ -56,6 +59,8 @@ backends, and cold loads aren't your bottleneck** → **Olla.** Broader
 backend support than LoxyRouter today (llama.cpp, LM Studio, SGLang); its
 balancing strategies are priority/round-robin/least-connections rather
 than model-warmth-based.
+
+**You want semantic routing ("coding tasks → Claude, general → llama3") or need to reach Ollama instances on different networks without opening ports** → **OpenZiti llm-gateway.** It routes by request content and supports zero-trust overlay networking via zrok. It does not check VRAM warmth — if cold loads are your bottleneck, weighted round-robin will still hit cold backends.
 
 ## What LoxyRouter deliberately doesn't do
 

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="1280" height="560" fill="#ffffff"/>
+
+  <text x="640" y="48" text-anchor="middle" font-size="26" font-weight="700" fill="#111827">Prefix routing on 2× NVIDIA L4 (vLLM)</text>
+  <text x="640" y="76" text-anchor="middle" font-size="15" fill="#6b7280">Same 320 requests · 12 prompts of ~6k tokens · Qwen2.5-1.5B</text>
+
+  <!-- legend -->
+  <rect x="505" y="96" width="18" height="18" rx="3" fill="#9ca3af"/>
+  <text x="531" y="111" font-size="15" fill="#374151">Prefix routing off</text>
+  <rect x="680" y="96" width="18" height="18" rx="3" fill="#16a34a"/>
+  <text x="706" y="111" font-size="15" fill="#374151">Prefix routing on</text>
+
+  <!-- baseline -->
+  <line x1="60" y1="440" x2="1220" y2="440" stroke="#e5e7eb" stroke-width="2"/>
+
+  <!-- ===== Panel 1: server TTFT (lower is better), scale 300 ms -> 260 px ===== -->
+  <text x="213" y="158" text-anchor="middle" font-size="18" font-weight="700" fill="#111827">Time to first token</text>
+  <rect x="108" y="193" width="90" height="247" rx="6" fill="#9ca3af"/>
+  <text x="153" y="185" text-anchor="middle" font-size="17" font-weight="600" fill="#374151">285 ms</text>
+  <rect x="228" y="326.5" width="90" height="113.5" rx="6" fill="#16a34a"/>
+  <text x="273" y="318" text-anchor="middle" font-size="17" font-weight="700" fill="#15803d">131 ms</text>
+  <text x="213" y="476" text-anchor="middle" font-size="22" font-weight="800" fill="#15803d">54% faster</text>
+  <text x="213" y="500" text-anchor="middle" font-size="13" fill="#6b7280">lower is better · measured by vLLM</text>
+
+  <!-- ===== Panel 2: throughput, scale 10 req/s -> 260 px ===== -->
+  <text x="640" y="158" text-anchor="middle" font-size="18" font-weight="700" fill="#111827">Requests per second</text>
+  <rect x="535" y="268.1" width="90" height="171.9" rx="6" fill="#9ca3af"/>
+  <text x="580" y="260" text-anchor="middle" font-size="17" font-weight="600" fill="#374151">6.6</text>
+  <rect x="655" y="215.1" width="90" height="224.9" rx="6" fill="#16a34a"/>
+  <text x="700" y="207" text-anchor="middle" font-size="17" font-weight="700" fill="#15803d">8.7</text>
+  <text x="640" y="476" text-anchor="middle" font-size="22" font-weight="800" fill="#15803d">31% more</text>
+  <text x="640" y="500" text-anchor="middle" font-size="13" fill="#6b7280">higher is better · same GPUs</text>
+
+  <!-- ===== Panel 3: cache hit rate, scale 100% -> 260 px ===== -->
+  <text x="1067" y="158" text-anchor="middle" font-size="18" font-weight="700" fill="#111827">Prompt cache hit rate</text>
+  <rect x="962" y="255.9" width="90" height="184.1" rx="6" fill="#9ca3af"/>
+  <text x="1007" y="248" text-anchor="middle" font-size="17" font-weight="600" fill="#374151">71%</text>
+  <rect x="1082" y="202.9" width="90" height="237.1" rx="6" fill="#16a34a"/>
+  <text x="1127" y="195" text-anchor="middle" font-size="17" font-weight="700" fill="#15803d">91%</text>
+  <text x="1067" y="476" text-anchor="middle" font-size="22" font-weight="800" fill="#15803d">+20 points</text>
+  <text x="1067" y="500" text-anchor="middle" font-size="13" fill="#6b7280">higher is better · from vLLM metrics</text>
+
+  <line x1="426" y1="150" x2="426" y2="510" stroke="#f3f4f6" stroke-width="2"/>
+  <line x1="853" y1="150" x2="853" y2="510" stroke="#f3f4f6" stroke-width="2"/>
+</svg>

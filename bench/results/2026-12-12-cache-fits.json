@@ -1,0 +1,45 @@
+{
+  "prefix_off": {
+    "requests": 320,
+    "ttft_ms_p50": 260.0,
+    "ttft_ms_p90": 365.1,
+    "ttft_ms_p99": 667.0,
+    "ttft_ms_mean": 276.6,
+    "wall_s": 25.5,
+    "req_per_s": 12.55,
+    "prefix_cache_hit_rate": 0.8813,
+    "route_decisions": {
+      "plugin": 0,
+      "affinity": 0,
+      "prefix": 0,
+      "score": 320
+    }
+  },
+  "prefix_on": {
+    "requests": 320,
+    "ttft_ms_p50": 255.5,
+    "ttft_ms_p90": 299.1,
+    "ttft_ms_p99": 738.3,
+    "ttft_ms_mean": 267.2,
+    "wall_s": 24.69,
+    "req_per_s": 12.96,
+    "prefix_cache_hit_rate": 0.9193,
+    "route_decisions": {
+      "plugin": 0,
+      "affinity": 0,
+      "prefix": 311,
+      "score": 9
+    }
+  },
+  "config": {
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "gpu": "L4",
+    "block_size": 16,
+    "gpu_blocks": 2048,
+    "agents": 16,
+    "system_words": 1900,
+    "requests": 320,
+    "concurrency": 8,
+    "max_tokens": 24
+  }
+}
