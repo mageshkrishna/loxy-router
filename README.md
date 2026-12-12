@@ -94,6 +94,29 @@ backends:
     type: vllm
 ```
 
+### Or let your coding agent set it up
+
+Paste this into Claude Code, Cursor, Codex or any coding agent:
+
+```text
+Set up LoxyRouter (https://github.com/mageshkrishna/loxy-router) in front of my LLM servers.
+
+1. Install it: `go install github.com/mageshkrishna/loxy-router@latest`
+   (if Go isn't installed, download the binary from the GitHub Releases page).
+2. Find my LLM servers: check for Ollama on localhost ports 11434-11437 (GET /api/tags)
+   and vLLM on port 8000 (GET /v1/models). Ask me for any remote server addresses.
+3. Write a config.yaml listing every server found, with `type: ollama` or `type: vllm`.
+   Use the format in docs/configuration.md of that repo.
+4. Start it: `loxy-router -config config.yaml` (listens on :8080).
+5. Verify: GET http://localhost:8080/status must show every backend as "up",
+   then send one test chat request to http://localhost:8080/v1/chat/completions.
+6. Find where my app sets its LLM base URL and change it to http://localhost:8080
+   (keep the /v1 path if the app uses one). Show me the diff before saving.
+7. If LoxyRouter will be reachable from other machines, add `api_keys` to the config.
+
+Tell me what you found and changed at each step.
+```
+
 ---
 
 ## What else it does
