@@ -87,3 +87,22 @@ backends:
   #   type: vllm
   #   models:
   #     - mistral-7b
+
+# ── Kubernetes: endpoint-picker mode ─────────────────────────────────────────
+# Let a Gateway API inference gateway (Envoy Gateway, kgateway, agentgateway,
+# Istio, GKE) ask LoxyRouter which pod should take each request. The HTTP
+# proxy above keeps working; this adds a gRPC door. See docs/kubernetes.md.
+# endpoint_picker:
+#   enabled: true
+#   grpc_port: 9002     # InferencePool endpointPickerRef.port
+#   health_port: 9003   # plaintext gRPC health: services "liveness", "readiness"
+#   tls: true           # self-signed; gateways expect TLS by default
+
+# Find model-server pods by resolving a (headless) Service instead of listing
+# them under backends. Each pod becomes a backend named "ip:port".
+# discovery:
+#   service: vllm-qwen-pods.default.svc.cluster.local
+#   port: 8000
+#   type: vllm
+#   models: ["qwen"]
+#   interval_secs: 5

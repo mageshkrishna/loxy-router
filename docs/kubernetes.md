@@ -1,0 +1,119 @@
+# Kubernetes: LoxyRouter as an endpoint picker
+
+On Kubernetes, inference traffic increasingly goes through a **gateway**
+(Envoy Gateway, kgateway, agentgateway, Istio, GKE Gateway) that implements the
+[Gateway API Inference Extension](https://gateway-api-inference-extension.sigs.k8s.io/).
+The gateway doesn't decide which model-server pod gets a request. It asks a
+small service, the **endpoint picker (EPP)**.
+
+LoxyRouter can be that picker. The gateway keeps doing TLS, auth, rate limits
+and routing rules; LoxyRouter makes the placement decision it already makes
+as a proxy: warm model, prompt-cache owner, KV-cache headroom, load.
+
+```
+client ──► Gateway ──(1) "which pod?" over gRPC──► LoxyRouter (EPP)
+              │      ◄─(2) "10.0.3.7:8000" ────────┘
+              └──(3) request ──► vLLM pod 10.0.3.7
+```
+
+## What you get over the default picker
+
+| | Default picker | LoxyRouter |
+|---|---|---|
+| Prompt-aware routing (same prefix → same pod's cache) | prefix plugin | ✅ rendezvous hashing with a load bound |
+| Model-aware routing (avoid cold loads) | — | ✅ |
+| KV-cache / VRAM guard | ✅ | ✅ (90%) |
+| Conversation pinning (`X-Conversation-Id`) | — | ✅ |
+| Learns per-pod token speed | — | ✅ |
+| Hard per-pod concurrency cap | — | ✅ `max_concurrent` |
+| Needs Kubernetes API access | yes (watches pods) | no (resolves a headless Service) |
+| Same binary also runs outside Kubernetes | — | ✅ |
+
+## How it plugs in
+
+1. **InferencePool** names LoxyRouter in `endpointPickerRef`.
+2. For each request the gateway opens an Envoy **ext_proc** gRPC stream to
+   LoxyRouter on port **9002** and streams it the headers and body.
+3. LoxyRouter reads the model and prompt from the body, runs the scheduler and
+   answers with the header **`x-gateway-destination-endpoint: <ip>:<port>`**
+   (and the same value in dynamic metadata `envoy.lb`), as the protocol requires.
+4. The stream stays open until the response finishes, so LoxyRouter knows how
+   many requests each pod is serving. That count feeds load-aware routing.
+5. If no pod can take the request it answers **503** directly. If the gateway
+   sends a subset hint (`envoy.lb.subset_hint`), only those pods are considered.
+
+LoxyRouter also adds `x-loxy-backend` and `x-loxy-route`
+(`prefix`, `affinity`, `score`, `plugin`) to the upstream request, so your
+model server's access log shows why each request landed there.
+
+### Finding pods
+
+LoxyRouter doesn't watch the Kubernetes API. Give it a **headless Service**
+with the same selector as your InferencePool; it resolves the name every few
+seconds and every pod IP becomes a backend (`ip:port`). Pods that scale up,
+restart or move join within one interval. It then scrapes each pod's vLLM
+`/metrics` as usual.
+
+## Deploy
+
+Prerequisites: a Gateway implementation with Inference Extension support, and
+the Gateway API + Inference Extension CRDs installed. Follow the
+[getting started guide](https://gateway-api-inference-extension.sigs.k8s.io/guides/)
+up to "deploy the InferencePool", then use LoxyRouter instead of the default
+picker:
+
+```bash
+# edit names, the pod label (app: vllm-qwen) and models first
+kubectl apply -f deploy/kubernetes/loxy-epp.yaml
+```
+
+That manifest creates:
+
+| Object | Purpose |
+|---|---|
+| `Service vllm-qwen-pods` (headless) | how LoxyRouter finds the vLLM pods |
+| `ConfigMap loxy-epp-config` | LoxyRouter config with `endpoint_picker` + `discovery` |
+| `Deployment loxy-epp` | LoxyRouter, ports 9002 (gRPC), 9003 (health), 8080 (metrics) |
+| `Service loxy-epp` | what the InferencePool points at |
+| `InferencePool vllm-qwen` | the pool, with `endpointPickerRef: loxy-epp:9002` |
+| `HTTPRoute llm-route` | sends gateway traffic to the pool |
+
+Check it:
+
+```bash
+kubectl logs deploy/loxy-epp | grep "epp request"
+kubectl port-forward svc/loxy-epp 8080 && curl -s localhost:8080/metrics | grep route_decisions
+```
+
+## Config
+
+```yaml
+listen: ":8080"
+endpoint_picker:
+  enabled: true
+  grpc_port: 9002      # default 9002
+  health_port: 9003    # default 9003, plaintext, services "liveness" and "readiness"
+  tls: true            # default true: self-signed cert, as gateways expect
+discovery:
+  service: vllm-qwen-pods.default.svc.cluster.local
+  port: 8000           # the InferencePool's targetPorts
+  type: vllm
+  models: ["qwen"]     # empty = accepts any model
+  interval_secs: 5
+```
+
+`backends:` entries still work alongside discovery. Their `url` must use an IP
+address, because the gateway sends traffic to the `ip:port` LoxyRouter names.
+
+## Requirements and limits
+
+- **Body mode.** The gateway must run ext_proc with request body mode
+  `FULL_DUPLEX_STREAMED`. This is what Inference Extension gateways use, since
+  the model and prompt are in the body.
+- **One replica.** Inflight counts, prefix ownership and conversation pins are
+  kept in memory. Two replicas each see half the traffic and route less well.
+  Use `failureMode: FailOpen` so the gateway can still route if the pod restarts.
+- **Readiness** turns `SERVING` once at least one model-server pod passes its
+  health check.
+- **One port per pod.** Discovery uses a single `port`. Pools with several
+  `targetPorts` need one discovery entry per port (not supported yet).

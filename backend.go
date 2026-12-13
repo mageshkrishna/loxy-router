@@ -2,7 +2,9 @@ package main
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -133,6 +135,23 @@ func (b *Backend) supportsModel(model string) bool {
 	return slices.Contains(b.Models, model)
 }
 
+// Endpoint returns the backend's "host:port", the form the Kubernetes endpoint
+// picker protocol hands to the gateway. The port defaults from the URL scheme.
+func (b *Backend) Endpoint() string {
+	u, err := url.Parse(b.URL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Port() != "" {
+		return u.Host
+	}
+	port := "80"
+	if u.Scheme == "https" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 func (b *Backend) healthEndpoint() string {
 	if b.Type == "vllm" {
 		return "/health"
@@ -150,7 +169,11 @@ func (b *Backend) ping(client *http.Client) bool {
 }
 
 // BackendPool holds all configured backends and manages their health state.
+// The backend set is normally fixed at startup, but in endpoint-picker mode it
+// can change at runtime as model-server pods come and go (see Sync), so every
+// reader takes a snapshot via All under the lock.
 type BackendPool struct {
+	mu       sync.RWMutex
 	backends []*Backend
 	client   *http.Client
 }
@@ -164,38 +187,65 @@ func NewBackendPool(cfgs []BackendConfig, defaultAPIKey string) *BackendPool {
 		client: &http.Client{Timeout: 3 * time.Second},
 	}
 	for _, c := range cfgs {
-		typ := c.Type
-		if typ == "" {
-			typ = "ollama"
-		}
-		models := make([]string, len(c.Models))
-		for i, m := range c.Models {
-			models[i] = normalizeModel(m)
-		}
-		// 0 means "no explicit cap"; the scraper fills in an auto-computed value.
-		limit := c.MaxConcurrent
-		key := c.APIKey
-		if key == "" {
-			key = defaultAPIKey
-		}
-		p.backends = append(p.backends, &Backend{
-			Name:          c.Name,
-			URL:           c.URL,
-			Models:        models,
-			Type:          typ,
-			VRAMTotalMB:   c.VRAMTotalMB,
-			maxConcurrent: limit,
-			apiKey:        key,
-			status:        StatusDown, // pessimistic start; health loop will bring it up
-		})
+		p.backends = append(p.backends, newBackend(c, defaultAPIKey))
 	}
 	return p
+}
+
+func newBackend(c BackendConfig, defaultAPIKey string) *Backend {
+	typ := c.Type
+	if typ == "" {
+		typ = "ollama"
+	}
+	models := make([]string, len(c.Models))
+	for i, m := range c.Models {
+		models[i] = normalizeModel(m)
+	}
+	key := c.APIKey
+	if key == "" {
+		key = defaultAPIKey
+	}
+	return &Backend{
+		Name:          c.Name,
+		URL:           c.URL,
+		Models:        models,
+		Type:          typ,
+		VRAMTotalMB:   c.VRAMTotalMB,
+		maxConcurrent: c.MaxConcurrent, // 0 = no explicit cap; the scraper fills one in
+		apiKey:        key,
+		status:        StatusDown, // pessimistic start; health loop will bring it up
+	}
+}
+
+// Sync replaces the backend set with cfgs, matched by name. Backends that are
+// still present keep their live state (health, inflight, latency history), new
+// ones start down until the health loop sees them, and missing ones are dropped.
+// It reports how many backends were added and removed.
+func (p *BackendPool) Sync(cfgs []BackendConfig, defaultAPIKey string) (added, removed int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	existing := make(map[string]*Backend, len(p.backends))
+	for _, b := range p.backends {
+		existing[b.Name] = b
+	}
+	next := make([]*Backend, 0, len(cfgs))
+	for _, c := range cfgs {
+		if b, ok := existing[c.Name]; ok {
+			next = append(next, b)
+			delete(existing, c.Name)
+			continue
+		}
+		next = append(next, newBackend(c, defaultAPIKey))
+		added++
+	}
+	p.backends = next
+	return added, len(existing)
 }
 
 // HealthLoop pings every backend on the given interval and updates their status.
 func (p *BackendPool) HealthLoop(interval time.Duration) {
 	for {
-		for _, b := range p.backends {
+		for _, b := range p.All() {
 			prev := b.Status()
 			if b.ping(p.client) {
 				b.setStatus(StatusUp)
@@ -217,7 +267,7 @@ func (p *BackendPool) HealthLoop(interval time.Duration) {
 // capacity remaining under their per-backend concurrency limit.
 func (p *BackendPool) Available(model string) []*Backend {
 	var out []*Backend
-	for _, b := range p.backends {
+	for _, b := range p.All() {
 		if b.Status() == StatusUp && b.supportsModel(model) && b.hasCapacity() {
 			out = append(out, b)
 		}
@@ -225,8 +275,12 @@ func (p *BackendPool) Available(model string) []*Backend {
 	return out
 }
 
+// All returns a snapshot of the current backends, safe to range over while
+// Sync runs concurrently.
 func (p *BackendPool) All() []*Backend {
-	return p.backends
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return slices.Clone(p.backends)
 }
 
 // TotalConcurrency returns the combined concurrency of all UP backends — the sum
@@ -236,7 +290,7 @@ func (p *BackendPool) All() []*Backend {
 // unlimited (effective limit 0), the total is unlimited and 0 is returned.
 func (p *BackendPool) TotalConcurrency() int {
 	total := 0
-	for _, b := range p.backends {
+	for _, b := range p.All() {
 		if b.Status() != StatusUp {
 			continue
 		}

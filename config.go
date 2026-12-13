@@ -28,6 +28,14 @@ type Config struct {
 
 	// Timeouts bound the network deadlines that protect against hung connections.
 	Timeouts TimeoutConfig `yaml:"timeouts"`
+
+	// EPP runs LoxyRouter as a Kubernetes Gateway API Inference Extension
+	// endpoint picker, next to (not instead of) the HTTP proxy. See epp.go.
+	EPP EPPConfig `yaml:"endpoint_picker"`
+
+	// Discovery finds model-server pods at runtime instead of (or as well as)
+	// listing them under backends. See discovery.go.
+	Discovery DiscoveryConfig `yaml:"discovery"`
 }
 
 // TimeoutConfig tunes the deadlines that catch a dead or wedged backend without

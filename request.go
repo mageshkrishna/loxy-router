@@ -38,25 +38,30 @@ type clientRequest struct {
 // prefixBytes is how much of the prompt to fingerprint for prefix-cache routing;
 // 0 skips fingerprinting.
 func classify(r *http.Request, prefixBytes int) (clientRequest, []byte, error) {
-	req := clientRequest{
-		priority:       parsePriority(r.Header.Get(headerPriority)),
-		conversationID: strings.TrimSpace(r.Header.Get(headerConversationID)),
-	}
-
 	var body []byte
 	if r.Body != nil {
 		b, err := io.ReadAll(r.Body)
 		r.Body.Close()
 		if err != nil {
-			return req, nil, err
+			return clientRequest{}, nil, err
 		}
 		body = b
 	}
+	req := classifyParts(r.Header.Get(headerPriority), r.Header.Get(headerConversationID), body, prefixBytes)
+	return req, body, nil
+}
 
+// classifyParts builds the routing attributes from already-extracted header
+// values and the full body. The HTTP proxy and the endpoint picker (which gets
+// headers and body from Envoy, not an *http.Request) both use it.
+func classifyParts(priority, conversationID string, body []byte, prefixBytes int) clientRequest {
+	req := clientRequest{
+		priority:       parsePriority(priority),
+		conversationID: strings.TrimSpace(conversationID),
+	}
 	var payload promptPayload
 	_ = json.Unmarshal(body, &payload) // a missing/!JSON body just yields an empty model.
 	req.model = normalizeModel(payload.Model)
 	req.prefixKey = prefixKey(payload, req.model, prefixBytes)
-
-	return req, body, nil
+	return req
 }

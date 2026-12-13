@@ -1,0 +1,84 @@
+package main
+
+import "time"
+
+// EPPConfig turns on endpoint-picker mode: a gRPC Envoy ext_proc server that
+// implements the Kubernetes Gateway API Inference Extension's endpoint picker
+// protocol. A gateway (Envoy Gateway, kgateway, agentgateway, Istio, GKE)
+// asks it which model-server pod should take each request, and LoxyRouter
+// answers with the same warm/prefix/load-aware choice its proxy makes.
+type EPPConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// GRPCPort is where the gateway connects (InferencePool
+	// endpointPickerRef.port). Default 9002, as in the reference picker.
+	GRPCPort int `yaml:"grpc_port"`
+
+	// HealthPort serves plaintext gRPC health checks for kubelet probes
+	// (services "liveness" and "readiness"). Default 9003.
+	HealthPort int `yaml:"health_port"`
+
+	// TLS serves the ext_proc port over TLS with a self-signed certificate,
+	// which is what gateways expect from an endpoint picker by default.
+	// Defaults to true; set false only when your gateway dials plaintext.
+	TLS *bool `yaml:"tls"`
+}
+
+const (
+	defaultEPPGRPCPort   = 9002
+	defaultEPPHealthPort = 9003
+)
+
+func (c EPPConfig) grpcPort() int {
+	if c.GRPCPort > 0 {
+		return c.GRPCPort
+	}
+	return defaultEPPGRPCPort
+}
+
+func (c EPPConfig) healthPort() int {
+	if c.HealthPort > 0 {
+		return c.HealthPort
+	}
+	return defaultEPPHealthPort
+}
+
+func (c EPPConfig) tls() bool { return c.TLS == nil || *c.TLS }
+
+// DiscoveryConfig finds backends by resolving a DNS name, typically a headless
+// Kubernetes Service whose selector matches the InferencePool's. Every
+// address it returns becomes a backend named "ip:port", so the name is also
+// the endpoint handed to the gateway.
+type DiscoveryConfig struct {
+	// Service is the DNS name to resolve, e.g.
+	// "vllm-qwen-pods.default.svc.cluster.local". Empty disables discovery.
+	Service string `yaml:"service"`
+
+	// Port is the model server port on each pod (InferencePool targetPorts).
+	Port int `yaml:"port"`
+
+	// The rest apply to every discovered backend, as in BackendConfig.
+	Type          string   `yaml:"type"` // "vllm" (default) or "ollama"
+	Models        []string `yaml:"models"`
+	VRAMTotalMB   int64    `yaml:"vram_total_mb"`
+	MaxConcurrent int      `yaml:"max_concurrent"`
+
+	// IntervalSecs is how often to re-resolve. Default 10.
+	IntervalSecs int `yaml:"interval_secs"`
+}
+
+func (c DiscoveryConfig) enabled() bool { return c.Service != "" }
+
+func (c DiscoveryConfig) interval() time.Duration {
+	if c.IntervalSecs > 0 {
+		return time.Duration(c.IntervalSecs) * time.Second
+	}
+	return 10 * time.Second
+}
+
+func (c DiscoveryConfig) backendType() string {
+	if c.Type != "" {
+		return c.Type
+	}
+	return "vllm"
+}

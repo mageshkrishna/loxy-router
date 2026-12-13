@@ -32,8 +32,16 @@ func main() {
 
 	cfg := loadConfig(*cfgPath)
 
+	// Trap SIGINT/SIGTERM so a rolling deploy or autoscaler can stop us without
+	// cutting off in-flight token streams mid-response.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	pool := NewBackendPool(cfg.Backends, cfg.BackendAPIKey)
 	go pool.HealthLoop(5 * time.Second)
+	if cfg.Discovery.enabled() {
+		go NewDiscoverer(cfg.Discovery, cfg.Backends, cfg.BackendAPIKey, pool).Run(ctx)
+	}
 
 	store := NewStateStore()
 	scraper := NewScraper(pool, store)
@@ -78,14 +86,27 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// Trap SIGINT/SIGTERM so a rolling deploy or autoscaler can stop us without
-	// cutting off in-flight token streams mid-response.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// Endpoint-picker mode: answer a Kubernetes inference gateway's "which pod?"
+	// over gRPC with the same scheduler. It shares the pool, so inflight counts
+	// from both doors feed the same load picture.
+	eppDone := make(chan struct{})
+	if cfg.EPP.Enabled {
+		picker := NewEndpointPicker(sched, metrics)
+		go func() {
+			defer close(eppDone)
+			if err := runEndpointPicker(ctx, cfg.EPP, picker, pool, cfg.shutdownTimeout()); err != nil {
+				slog.Error("endpoint picker exited", "err", err.Error())
+				os.Exit(1)
+			}
+		}()
+	} else {
+		close(eppDone)
+	}
 
 	go func() {
 		slog.Info("starting", "version", version, "listen", cfg.Listen,
-			"backends", len(cfg.Backends), "auth", len(cfg.APIKeys) > 0)
+			"backends", len(cfg.Backends), "auth", len(cfg.APIKeys) > 0,
+			"endpoint_picker", cfg.EPP.Enabled, "discovery", cfg.Discovery.Service)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server exited", "err", err.Error())
 			os.Exit(1)
@@ -102,6 +123,7 @@ func main() {
 		slog.Error("graceful shutdown timed out, forcing exit", "err", err.Error())
 		os.Exit(1)
 	}
+	<-eppDone
 	slog.Info("shutdown complete")
 }
 
