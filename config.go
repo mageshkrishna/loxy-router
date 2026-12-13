@@ -36,6 +36,34 @@ type Config struct {
 	// Discovery finds model-server pods at runtime instead of (or as well as)
 	// listing them under backends. See discovery.go.
 	Discovery DiscoveryConfig `yaml:"discovery"`
+
+	// State picks where routing state lives: in memory (one replica) or in
+	// Redis (many replicas). See cluster.go.
+	State StateConfig `yaml:"state"`
+
+	// Polling tunes how often backends are health-checked and scraped.
+	Polling PollingConfig `yaml:"polling"`
+}
+
+// PollingConfig: every replica checks every backend, so with many replicas
+// and many pods you may want to poll less often. Zero selects the default.
+type PollingConfig struct {
+	HealthMs int `yaml:"health_ms"` // default 5000
+	ScrapeMs int `yaml:"scrape_ms"` // default 2000
+}
+
+func (c PollingConfig) health() time.Duration {
+	if c.HealthMs > 0 {
+		return time.Duration(c.HealthMs) * time.Millisecond
+	}
+	return 5 * time.Second
+}
+
+func (c PollingConfig) scrape() time.Duration {
+	if c.ScrapeMs > 0 {
+		return time.Duration(c.ScrapeMs) * time.Millisecond
+	}
+	return 2 * time.Second
 }
 
 // TimeoutConfig tunes the deadlines that catch a dead or wedged backend without

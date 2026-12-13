@@ -94,6 +94,11 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 		for _, backend := range pool.All() {
 			fmt.Fprintf(&b, "scheduler_backend_inflight{backend=%q} %d\n", backend.Name, backend.Inflight())
 		}
+		b.WriteString("# HELP scheduler_backend_inflight_remote Requests other replicas have in flight on this backend (shared state only).\n")
+		b.WriteString("# TYPE scheduler_backend_inflight_remote gauge\n")
+		for _, backend := range pool.All() {
+			fmt.Fprintf(&b, "scheduler_backend_inflight_remote{backend=%q} %d\n", backend.Name, backend.RemoteInflight())
+		}
 
 		// ── LLM-specific state ────────────────────────────────────────────────
 

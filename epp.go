@@ -72,6 +72,7 @@ func NewEndpointPicker(sched *Scheduler, metrics *Metrics) *EndpointPicker {
 // eppRequest is one picked request, tracked until its stream ends.
 type eppRequest struct {
 	req     clientRequest
+	slot    *Reservation
 	backend *Backend
 	reason  string
 	start   time.Time
@@ -236,17 +237,18 @@ func (e *EndpointPicker) pick(headers map[string]string, body []byte, subset []s
 			continue // unparseable URL; cannot be handed to the gateway
 		}
 		// Lost the race for the last slot: try the next best backend.
-		if !b.tryReserve() {
+		slot, ok := e.sched.Reserve(b)
+		if !ok {
 			continue
 		}
 		e.metrics.IncRoute(reason)
-		return &eppRequest{req: req, backend: b, reason: reason, start: time.Now()}, nil
+		return &eppRequest{req: req, slot: slot, backend: b, reason: reason, start: time.Now()}, nil
 	}
 }
 
 // finish releases the backend slot and records the outcome.
 func (e *EndpointPicker) finish(p *eppRequest) {
-	p.backend.decInflight()
+	p.slot.Release()
 	if p.status > 0 {
 		e.metrics.IncRequest(p.backend.Name, p.status)
 	}

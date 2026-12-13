@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -38,11 +39,66 @@ const defaultPerTokenMs = 20
 const expectedTokens = 256
 
 type Scheduler struct {
-	pool   *BackendPool
-	store  *StateStore
-	conv   *ConversationStore
-	plugin SchedulerPlugin // optional — nil means built-in logic only
-	prefix PrefixConfig
+	pool    *BackendPool
+	store   *StateStore
+	conv    ConvStore
+	plugin  SchedulerPlugin // optional — nil means built-in logic only
+	prefix  PrefixConfig
+	cluster *Cluster // nil = single replica, in-memory state
+}
+
+// ConvStore remembers which backend served a conversation: in memory
+// (ConversationStore) or in Redis (RedisConvStore) when replicas share state.
+type ConvStore interface {
+	Get(id string) (string, bool)
+	Set(id, backend string)
+}
+
+// SetCluster switches reservations and conversation pins to shared state.
+func (s *Scheduler) SetCluster(c *Cluster, conv ConvStore) {
+	s.cluster = c
+	s.conv = conv
+}
+
+// Reservation is a claimed slot on a backend. Release it exactly once.
+type Reservation struct {
+	Backend *Backend
+	shared  bool // also held in Redis
+	cluster *Cluster
+}
+
+// Release frees the slot locally and, if it was claimed there, in Redis.
+func (r *Reservation) Release() {
+	r.Backend.decInflight()
+	if r.shared {
+		r.cluster.Release(r.Backend.Name)
+	}
+}
+
+// Reserve claims a slot on b under its concurrency limit. With shared state the
+// limit is enforced across all replicas atomically in Redis. If Redis is
+// unreachable it falls back to this replica's local count (fail open), so a
+// Redis outage degrades routing quality instead of stopping traffic.
+func (s *Scheduler) Reserve(b *Backend) (*Reservation, bool) {
+	if s.cluster == nil {
+		if !b.tryReserve() {
+			return nil, false
+		}
+		return &Reservation{Backend: b}, true
+	}
+	ok, err := s.cluster.Reserve(b.Name, b.effectiveConcurrent())
+	if err != nil {
+		slog.Warn("redis reserve failed, using local count", "backend", b.Name, "err", err.Error())
+		if !b.tryReserve() {
+			return nil, false
+		}
+		return &Reservation{Backend: b}, true
+	}
+	if !ok {
+		return nil, false
+	}
+	b.incInflight()
+	return &Reservation{Backend: b, shared: true, cluster: s.cluster}, true
 }
 
 // Routing reasons, exported as loxy_route_decisions_total{reason=...}.
@@ -65,7 +121,10 @@ func (s *Scheduler) prefixBytes() int {
 }
 
 func NewScheduler(pool *BackendPool, store *StateStore, conv *ConversationStore, plugins ...SchedulerPlugin) *Scheduler {
-	s := &Scheduler{pool: pool, store: store, conv: conv}
+	s := &Scheduler{pool: pool, store: store}
+	if conv != nil { // a nil *ConversationStore must not become a non-nil interface
+		s.conv = conv
+	}
 	if len(plugins) > 0 {
 		s.plugin = plugins[0]
 	}
@@ -283,7 +342,7 @@ func (s *Scheduler) isWarm(b *Backend, model string) bool {
 func (s *Scheduler) load(b *Backend) int64 {
 	st, _ := s.store.Get(b.Name)
 	load := int64(st.QueueDepth)
-	if inf := b.Inflight(); inf > load {
+	if inf := b.TotalInflight(); inf > load {
 		load = inf
 	}
 	return load

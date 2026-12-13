@@ -1,0 +1,139 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "loxy.fullname" . }}
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "loxy.selectorLabels" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.httpPort | quote }}
+        prometheus.io/path: /metrics
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "loxy.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.topologySpread }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "loxy.selectorLabels" . | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: loxy-router
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-config", "/etc/loxy/config.yaml"]
+          env:
+            # Pod name = replica id in shared state.
+            - name: LOXY_REPLICA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if eq .Values.state.backend "redis" }}
+            - name: LOXY_REDIS_ADDR
+              value: {{ include "loxy.redisAddr" . | quote }}
+            - name: LOXY_REDIS_DB
+              value: {{ .Values.state.redis.db | quote }}
+            - name: LOXY_REDIS_TLS
+              value: {{ .Values.state.redis.tls | quote }}
+            - name: LOXY_REDIS_KEY_PREFIX
+              value: {{ .Values.state.redis.keyPrefix | quote }}
+            {{- with .Values.state.redis.username }}
+            - name: LOXY_REDIS_USERNAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if or .Values.state.redis.existingSecret .Values.state.redis.password }}
+            - name: LOXY_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "loxy.redisSecretName" . }}
+                  key: {{ .Values.state.redis.existingSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.httpPort }}
+            {{- if eq (include "loxy.epp" .) "true" }}
+            - name: grpc
+              containerPort: {{ .Values.endpointPicker.grpcPort }}
+            - name: grpc-health
+              containerPort: {{ .Values.endpointPicker.healthPort }}
+            {{- end }}
+          {{- if eq (include "loxy.epp" .) "true" }}
+          livenessProbe:
+            grpc:
+              port: {{ .Values.endpointPicker.healthPort }}
+              service: liveness
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: {{ .Values.endpointPicker.healthPort }}
+              service: readiness
+            periodSeconds: 2
+          {{- else }}
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "loxy.fullname" . }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

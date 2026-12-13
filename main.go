@@ -28,9 +28,18 @@ func main() {
 	setupLogging()
 
 	cfgPath := flag.String("config", "", "path to config file (optional — auto-discovers local Ollama if omitted)")
+	stateFlag := flag.String("state", "", `where routing state lives: "memory" (one replica) or "redis" (many); overrides config and LOXY_STATE_BACKEND`)
+	redisFlag := flag.String("redis-addr", "", "Redis host:port for -state redis; overrides config and LOXY_REDIS_ADDR")
 	flag.Parse()
 
 	cfg := loadConfig(*cfgPath)
+	applyEnv(&cfg)
+	if *stateFlag != "" {
+		cfg.State.Backend = *stateFlag
+	}
+	if *redisFlag != "" {
+		cfg.State.Redis.Addr = *redisFlag
+	}
 
 	// Trap SIGINT/SIGTERM so a rolling deploy or autoscaler can stop us without
 	// cutting off in-flight token streams mid-response.
@@ -38,14 +47,14 @@ func main() {
 	defer stop()
 
 	pool := NewBackendPool(cfg.Backends, cfg.BackendAPIKey)
-	go pool.HealthLoop(5 * time.Second)
+	go pool.HealthLoop(cfg.Polling.health())
 	if cfg.Discovery.enabled() {
 		go NewDiscoverer(cfg.Discovery, cfg.Backends, cfg.BackendAPIKey, pool).Run(ctx)
 	}
 
 	store := NewStateStore()
 	scraper := NewScraper(pool, store)
-	go scraper.Run(2 * time.Second)
+	go scraper.Run(cfg.Polling.scrape())
 
 	conv := NewConversationStore(conversationTTL)
 	go conv.ReapLoop(conversationTTL)
@@ -59,6 +68,31 @@ func main() {
 	gate.SetLimitFunc(pool.TotalConcurrency)
 	sched := NewScheduler(pool, store, conv)
 	sched.SetPrefixConfig(cfg.Prefix)
+
+	// Shared state: with Redis, any number of replicas share inflight counts
+	// (so max_concurrent is a cluster-wide cap) and conversation pins.
+	// The cluster outlives the signal: it must keep releasing slots while
+	// in-flight requests drain, so it stops only after both doors are closed.
+	clusterCtx, stopCluster := context.WithCancel(context.Background())
+	defer stopCluster()
+	clusterDone := make(chan struct{})
+	switch {
+	case cfg.State.shared():
+		cluster, err := NewCluster(ctx, cfg.State, pool)
+		if err != nil {
+			slog.Error("shared state", "err", err.Error())
+			os.Exit(1)
+		}
+		sched.SetCluster(cluster, cluster.ConvStore(conversationTTL))
+		// Queue by this replica's share of what the cluster has left.
+		gate.SetLimitFunc(pool.LocalConcurrency)
+		go func() { cluster.Run(clusterCtx); close(clusterDone) }()
+	case cfg.State.Backend == "" || strings.EqualFold(cfg.State.Backend, "memory"):
+		close(clusterDone)
+	default:
+		slog.Error("unknown state.backend (want memory or redis)", "value", cfg.State.Backend)
+		os.Exit(1)
+	}
 	metrics := NewMetrics()
 	proxy := NewProxy(sched, gate, metrics, cfg.responseHeaderTimeout())
 
@@ -106,7 +140,8 @@ func main() {
 	go func() {
 		slog.Info("starting", "version", version, "listen", cfg.Listen,
 			"backends", len(cfg.Backends), "auth", len(cfg.APIKeys) > 0,
-			"endpoint_picker", cfg.EPP.Enabled, "discovery", cfg.Discovery.Service)
+			"endpoint_picker", cfg.EPP.Enabled, "discovery", cfg.Discovery.Service,
+			"state", cfg.State.Backend)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server exited", "err", err.Error())
 			os.Exit(1)
@@ -124,6 +159,8 @@ func main() {
 		os.Exit(1)
 	}
 	<-eppDone
+	stopCluster()
+	<-clusterDone
 	slog.Info("shutdown complete")
 }
 

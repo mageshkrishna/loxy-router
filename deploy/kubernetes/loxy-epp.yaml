@@ -37,7 +37,7 @@ data:
       tls: true                # gateways dial the picker over TLS by default
     discovery:
       service: vllm-qwen-pods.default.svc.cluster.local
-      port: 8000
+      ports: [8000]
       type: vllm
       models: ["qwen"]         # served model name(s); empty = any model
       interval_secs: 5

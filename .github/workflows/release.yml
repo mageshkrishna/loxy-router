@@ -89,3 +89,22 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
+
+  helm:
+    name: Push Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      # Chart version and appVersion follow the release tag (v0.3.0 -> 0.3.0),
+      # so `helm install ... --version 0.3.0` runs image tag v0.3.0.
+      - name: Package and push to GHCR
+        env:
+          TAG: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "$OWNER" --password-stdin
+          helm package charts/loxy-router --version "${TAG#v}" --app-version "$TAG" -d dist
+          helm push dist/loxy-router-"${TAG#v}".tgz "oci://ghcr.io/${OWNER,,}/charts"

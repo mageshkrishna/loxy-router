@@ -106,3 +106,20 @@ backends:
 #   type: vllm
 #   models: ["qwen"]
 #   interval_secs: 5
+
+# ── Running several replicas ─────────────────────────────────────────────────
+# memory (default): one replica, nothing else to run.
+# redis: any number of replicas share inflight counts (max_concurrent becomes a
+# cluster-wide cap) and conversation pins. Also settable with -state / -redis-addr
+# flags or LOXY_STATE_BACKEND / LOXY_REDIS_ADDR / LOXY_REDIS_PASSWORD env vars.
+# state:
+#   backend: redis
+#   redis:
+#     addr: "redis:6379"
+#     key_prefix: loxy
+#   sync_interval_ms: 250
+
+# How often every replica health-checks and scrapes every backend.
+# polling:
+#   health_ms: 5000
+#   scrape_ms: 2000

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: loxy-router
+description: GPU-aware router for self-hosted LLMs. Runs as an HTTP proxy or as the endpoint picker for a Gateway API inference gateway.
+type: application
+version: 0.3.0
+appVersion: "v0.2.0"
+home: https://github.com/mageshkrishna/loxy-router
+sources:
+  - https://github.com/mageshkrishna/loxy-router
+keywords: [llm, vllm, ollama, inference, gateway-api, endpoint-picker, kv-cache]

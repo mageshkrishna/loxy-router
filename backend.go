@@ -28,7 +28,8 @@ type Backend struct {
 	apiKey        string   // credential sent to this backend; "" = forward client headers unchanged
 
 	status         BackendStatus
-	inflight       atomic.Int64 // requests currently in flight
+	inflight       atomic.Int64 // requests currently in flight through THIS replica
+	remoteInflight atomic.Int64 // requests other replicas have in flight (shared state only)
 	perTokenMs     atomic.Int64 // EWMA of per-token latency (ms/token) — size-independent speed
 	autoConcurrent atomic.Int64 // computed by scraper from free VRAM / kv-cache estimate
 	mu             sync.RWMutex
@@ -47,8 +48,15 @@ func (b *Backend) setStatus(s BackendStatus) {
 }
 
 func (b *Backend) Inflight() int64 { return b.inflight.Load() }
-func (b *Backend) incInflight()    { b.inflight.Add(1) }
-func (b *Backend) decInflight()    { b.inflight.Add(-1) }
+
+// RemoteInflight is what other replicas have in flight on this backend, as of
+// the last Redis sync. Always 0 with in-memory state.
+func (b *Backend) RemoteInflight() int64 { return b.remoteInflight.Load() }
+
+// TotalInflight is the cluster-wide inflight estimate used for load scoring.
+func (b *Backend) TotalInflight() int64 { return b.Inflight() + b.RemoteInflight() }
+func (b *Backend) incInflight()         { b.inflight.Add(1) }
+func (b *Backend) decInflight()         { b.inflight.Add(-1) }
 
 // effectiveConcurrent returns the concurrency limit in force for this backend.
 // Config-supplied maxConcurrent wins; if zero, the scraper-computed value is
@@ -72,7 +80,7 @@ func (b *Backend) hasCapacity() bool {
 	if limit <= 0 {
 		return true
 	}
-	return b.inflight.Load() < int64(limit)
+	return b.TotalInflight() < int64(limit)
 }
 
 // tryReserve atomically claims one inflight slot if the backend is below its
@@ -281,6 +289,24 @@ func (p *BackendPool) All() []*Backend {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return slices.Clone(p.backends)
+}
+
+// LocalConcurrency is TotalConcurrency minus what other replicas already hold:
+// this replica's share of the remaining capacity, used as its admission-gate
+// limit so priority queueing engages when the CLUSTER is full. Never below 1
+// while capacity is finite (0 would mean "unlimited" to the gate).
+func (p *BackendPool) LocalConcurrency() int {
+	total := p.TotalConcurrency()
+	if total == 0 {
+		return 0
+	}
+	var remote int64
+	for _, b := range p.All() {
+		if b.Status() == StatusUp {
+			remote += b.RemoteInflight()
+		}
+	}
+	return max(total-int(remote), 1)
 }
 
 // TotalConcurrency returns the combined concurrency of all UP backends — the sum

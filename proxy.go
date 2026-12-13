@@ -88,13 +88,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// concurrency limit). If we lose the race — another request filled the
 		// last slot between selection and reservation — exclude this backend and
 		// pick another, so max_concurrent is a hard cap, not a best-effort one.
-		if !backend.tryReserve() {
+		slot, ok := p.sched.Reserve(backend)
+		if !ok {
 			continue
 		}
 		p.metrics.IncRoute(reason)
 		resp, ferr := p.forward(r, backend, body)
 		if ferr != nil {
-			backend.decInflight()
+			slot.Release()
 			// If the client disconnected, the forward fails with a cancelled
 			// context. Don't retry across every other backend for a request whose
 			// caller is already gone.
@@ -110,7 +111,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status := resp.StatusCode
 		res := p.stream(w, resp)
 		latencyMs := time.Since(start).Milliseconds()
-		backend.decInflight()
+		slot.Release()
 
 		// Per-token latency measures pure generation speed so a long answer doesn't
 		// make a backend look slow. Crucially it must EXCLUDE one-time costs — model

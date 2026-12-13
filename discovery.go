@@ -56,17 +56,18 @@ func (d *Discoverer) refresh(ctx context.Context) {
 	slices.Sort(ips)
 
 	cfgs := slices.Clone(d.static)
-	port := strconv.Itoa(d.cfg.Port)
 	for _, ip := range ips {
-		hostPort := net.JoinHostPort(ip, port)
-		cfgs = append(cfgs, BackendConfig{
-			Name:          hostPort,
-			URL:           "http://" + hostPort,
-			Models:        d.cfg.Models,
-			Type:          d.cfg.backendType(),
-			VRAMTotalMB:   d.cfg.VRAMTotalMB,
-			MaxConcurrent: d.cfg.MaxConcurrent,
-		})
+		for _, port := range d.cfg.allPorts() {
+			hostPort := net.JoinHostPort(ip, strconv.Itoa(port))
+			cfgs = append(cfgs, BackendConfig{
+				Name:          hostPort,
+				URL:           "http://" + hostPort,
+				Models:        d.cfg.Models,
+				Type:          d.cfg.backendType(),
+				VRAMTotalMB:   d.cfg.VRAMTotalMB,
+				MaxConcurrent: d.cfg.MaxConcurrent,
+			})
+		}
 	}
 
 	if added, removed := d.pool.Sync(cfgs, d.apiKey); added > 0 || removed > 0 {

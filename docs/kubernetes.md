@@ -54,7 +54,30 @@ seconds and every pod IP becomes a backend (`ip:port`). Pods that scale up,
 restart or move join within one interval. It then scrapes each pod's vLLM
 `/metrics` as usual.
 
-## Deploy
+## Install with Helm (recommended)
+
+```bash
+helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router \
+  --set discovery.podSelector.app=vllm-qwen \
+  --set discovery.models={qwen} \
+  --set httpRoute.create=true --set httpRoute.gateway.name=inference-gateway
+```
+
+That creates LoxyRouter, a headless Service over your vLLM pods, the
+InferencePool (pointing at LoxyRouter) and an HTTPRoute. Common switches:
+
+| You want | Set |
+|---|---|
+| Several replicas / autoscaling | `replicaCount=3` or `autoscaling.enabled=true`, plus `state.backend=redis` and `redis.deploy=true` (or `state.redis.addr=...`) |
+| Plain HTTP proxy, no gateway | `mode=proxy` |
+| Several model servers per pod | `discovery.ports={8000,8001}` |
+| Existing headless Service | `discovery.createHeadlessService=false`, `discovery.serviceName=...` |
+| Reject instead of fallback when LoxyRouter is down | `inferencePool.failureMode=FailClose` |
+| Prometheus Operator | `serviceMonitor.enabled=true` |
+
+All values are documented in [`charts/loxy-router/values.yaml`](../charts/loxy-router/values.yaml).
+
+## Deploy with plain manifests
 
 Prerequisites: a Gateway implementation with Inference Extension support, and
 the Gateway API + Inference Extension CRDs installed. Follow the
@@ -96,24 +119,54 @@ endpoint_picker:
   tls: true            # default true: self-signed cert, as gateways expect
 discovery:
   service: vllm-qwen-pods.default.svc.cluster.local
-  port: 8000           # the InferencePool's targetPorts
+  ports: [8000]        # the InferencePool's targetPorts; several = several backends per pod
   type: vllm
   models: ["qwen"]     # empty = accepts any model
   interval_secs: 5
+state:
+  backend: memory      # or redis, for several replicas (see Scaling)
 ```
 
 `backends:` entries still work alongside discovery. Their `url` must use an IP
 address, because the gateway sends traffic to the `ip:port` LoxyRouter names.
+
+## Scaling: one replica or many
+
+What each piece of routing needs when several LoxyRouters run side by side:
+
+| Routing input | Shared state needed? | Why |
+|---|---|---|
+| Prompt-aware (prefix) routing | **No** | Rendezvous hashing: every replica computes the same owner from the same pod list. |
+| Model warmth, KV-cache %, queue depth | **No** | Scraped from the model servers, which every replica sees. |
+| Inflight counts / `max_concurrent` | **Yes** | Each replica only knows its own requests. |
+| Conversation pinning | **Yes** | Turn 2 may reach a replica that never saw turn 1. |
+
+So there are two modes, chosen by `state.backend` (or `-state`, or
+`LOXY_STATE_BACKEND`):
+
+- **`memory`** (default): one replica, no dependencies. The Helm chart refuses
+  `replicaCount > 1` in this mode unless you set `state.allowSplitState=true`.
+- **`redis`**: any number of replicas. Each request does one atomic Redis call
+  to claim a slot (a Lua script sums every live replica's count, so
+  `max_concurrent` is a cluster-wide cap) and one to release it. Replicas
+  heartbeat every second; a replica silent for 5 s is treated as dead and its
+  slots are freed, so a crash can't leak capacity. Other replicas' load is
+  synced every 250 ms for scoring.
+
+If Redis goes away, LoxyRouter keeps routing with local counts (fail open)
+and logs a warning, so a Redis outage lowers routing quality but never stops
+traffic. Redis holds only short-lived state; a plain single node is fine.
+
+Also worth knowing at scale: every replica health-checks and scrapes every
+pod. With many replicas and many pods, raise `polling.scrape_ms` and
+`polling.health_ms`.
 
 ## Requirements and limits
 
 - **Body mode.** The gateway must run ext_proc with request body mode
   `FULL_DUPLEX_STREAMED`. This is what Inference Extension gateways use, since
   the model and prompt are in the body.
-- **One replica.** Inflight counts, prefix ownership and conversation pins are
-  kept in memory. Two replicas each see half the traffic and route less well.
-  Use `failureMode: FailOpen` so the gateway can still route if the pod restarts.
 - **Readiness** turns `SERVING` once at least one model-server pod passes its
   health check.
-- **One port per pod.** Discovery uses a single `port`. Pools with several
-  `targetPorts` need one discovery entry per port (not supported yet).
+- **Per-replica learning.** Token-speed history (the EWMA) is learned by each
+  replica on its own; it converges quickly and isn't shared.

@@ -1,0 +1,20 @@
+{{- if and .Values.discovery.enabled .Values.discovery.createHeadlessService (not .Values.discovery.serviceName) }}
+# Resolves to the IP of every ready model-server pod; LoxyRouter re-resolves it
+# to find pods, with no Kubernetes API access.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "loxy.fullname" . }}-model-pods
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- toYaml .Values.discovery.podSelector | nindent 4 }}
+  ports:
+    {{- range .Values.discovery.ports }}
+    - name: p{{ . }}
+      port: {{ . }}
+      targetPort: {{ . }}
+    {{- end }}
+{{- end }}

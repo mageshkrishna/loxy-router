@@ -1,0 +1,34 @@
+{{- include "loxy.validate" . }}
+{{- $cfg := dict
+  "listen" (printf ":%d" (int .Values.service.httpPort))
+  "prefix_routing" (dict "disabled" .Values.router.prefixRouting.disabled "bytes" .Values.router.prefixRouting.bytes "max_load_skew" .Values.router.prefixRouting.maxLoadSkew)
+  "queue" .Values.router.queue
+  "polling" (dict "health_ms" .Values.router.polling.healthMs "scrape_ms" .Values.router.polling.scrapeMs)
+  "state" (dict "backend" .Values.state.backend "sync_interval_ms" .Values.state.syncIntervalMs)
+-}}
+{{- if .Values.router.backends }}
+{{- $_ := set $cfg "backends" .Values.router.backends }}
+{{- end }}
+{{- if eq (include "loxy.epp" .) "true" }}
+{{- $_ := set $cfg "endpoint_picker" (dict "enabled" true "grpc_port" .Values.endpointPicker.grpcPort "health_port" .Values.endpointPicker.healthPort "tls" .Values.endpointPicker.tls) }}
+{{- end }}
+{{- if .Values.discovery.enabled }}
+{{- $_ := set $cfg "discovery" (dict
+  "service" (include "loxy.discoveryService" .)
+  "ports" .Values.discovery.ports
+  "type" .Values.discovery.type
+  "models" .Values.discovery.models
+  "vram_total_mb" .Values.discovery.vramTotalMb
+  "max_concurrent" .Values.discovery.maxConcurrent
+  "interval_secs" .Values.discovery.intervalSecs) }}
+{{- end }}
+{{- $cfg = mergeOverwrite $cfg .Values.router.extraConfig }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "loxy.fullname" . }}
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- toYaml $cfg | nindent 4 }}

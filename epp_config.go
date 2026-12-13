@@ -55,7 +55,10 @@ type DiscoveryConfig struct {
 	Service string `yaml:"service"`
 
 	// Port is the model server port on each pod (InferencePool targetPorts).
-	Port int `yaml:"port"`
+	// Ports adds more, for pods running several model servers (one per GPU):
+	// every pod IP x port pair becomes its own backend.
+	Port  int   `yaml:"port"`
+	Ports []int `yaml:"ports"`
 
 	// The rest apply to every discovered backend, as in BackendConfig.
 	Type          string   `yaml:"type"` // "vllm" (default) or "ollama"
@@ -68,6 +71,19 @@ type DiscoveryConfig struct {
 }
 
 func (c DiscoveryConfig) enabled() bool { return c.Service != "" }
+
+// allPorts merges Port and Ports, deduplicated, in order.
+func (c DiscoveryConfig) allPorts() []int {
+	var out []int
+	seen := map[int]bool{}
+	for _, p := range append([]int{c.Port}, c.Ports...) {
+		if p > 0 && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func (c DiscoveryConfig) interval() time.Duration {
 	if c.IntervalSecs > 0 {

@@ -146,7 +146,7 @@ Tell me what you found and changed at each step.
 | **Monitoring** | Prometheus `/metrics`, a live `/status` page, and a count of why each request went where it did. |
 | **Auth both ways** | API keys for your clients, and a separate key for your GPU servers. Client keys never leak through. |
 | **Custom routing** | Override placement for any model with a one-method Go plugin (`SchedulerPlugin`). |
-| **Kubernetes gateway mode** (new) | Plugs into Envoy Gateway, kgateway, agentgateway or Istio as the Gateway API Inference Extension's *endpoint picker*, and finds vLLM pods by itself. [Guide](docs/kubernetes.md) |
+| **Kubernetes gateway mode** (new) | Plugs into Envoy Gateway, kgateway, agentgateway or Istio as the Gateway API Inference Extension's *endpoint picker*, finds vLLM pods by itself, and scales to many replicas with Redis. Helm chart included. [Guide](docs/kubernetes.md) |
 | **One binary** | No database and no sidecar. Runs on a laptop, a GPU box or Kubernetes. Also ships as a Docker image. |
 
 Running several GPUs in one box with Ollama? See [`examples/multi-gpu-ollama`](examples/multi-gpu-ollama).
