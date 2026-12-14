@@ -208,9 +208,11 @@ func (s *Scraper) scrapeVLLM(b *Backend) (BackendState, error) {
 		slog.Warn("scrape vllm metrics failed", "backend", b.Name, "err", err.Error())
 	}
 
-	// Get the loaded model name (vLLM serves exactly one).
-	if model, err := s.vllmLoadedModel(b); err == nil && model != "" {
-		state.LoadedModels = []string{normalizeModel(model)}
+	// The base model plus any LoRA adapters it serves (adapters are listed in
+	// /v1/models with a parent).
+	if base, adapters, err := s.vllmModels(b); err == nil && base != "" {
+		state.LoadedModels = append([]string{base}, adapters...)
+		state.LoRAAdapters = adapters
 	} else if len(b.Models) > 0 {
 		state.LoadedModels = []string{normalizeModel(b.Models[0])}
 	}
@@ -236,8 +238,22 @@ func (s *Scraper) scrapeVLLMMetrics(b *Backend, state *BackendState) error {
 		return err
 	}
 
+	var loraTS float64 // newest lora_requests_info sample wins
 	for _, line := range strings.Split(string(body), "\n") {
 		if strings.HasPrefix(line, "#") || line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "vllm:lora_requests_info") {
+			if ts, labels, ok := parsePromLabels(line); ok && ts >= loraTS {
+				loraTS = ts
+				// Running adapters are loaded on the GPU; waiting ones are
+				// queued for a free adapter slot (not loaded).
+				state.ActiveLoRAs = nil
+				for _, a := range splitTrim(labels["running_lora_adapters"], ",") {
+					state.ActiveLoRAs = append(state.ActiveLoRAs, normalizeModel(a))
+				}
+				state.MaxLoRAs, _ = strconv.Atoi(labels["max_lora"])
+			}
 			continue
 		}
 		name, val, ok := parsePromLine(line)
@@ -259,28 +275,66 @@ func (s *Scraper) scrapeVLLMMetrics(b *Backend, state *BackendState) error {
 	return nil
 }
 
-func (s *Scraper) vllmLoadedModel(b *Backend) (string, error) {
+func (s *Scraper) vllmModels(b *Backend) (base string, adapters []string, err error) {
 	resp, err := s.client.Get(b.URL + "/v1/models")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 
 	var result struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID     string  `json:"id"`
+			Parent *string `json:"parent"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if len(result.Data) > 0 {
-		return result.Data[0].ID, nil
+	for _, m := range result.Data {
+		if m.Parent != nil && *m.Parent != "" && *m.Parent != m.ID {
+			adapters = append(adapters, normalizeModel(m.ID))
+		} else if base == "" {
+			base = normalizeModel(m.ID)
+		}
 	}
-	return "", nil
+	return base, adapters, nil
 }
 
 // ── Prometheus text parser ────────────────────────────────────────────────────
+
+// parsePromLabels parses `name{k="v",...} value` into the value and labels.
+// Label values may contain commas and spaces (lists of adapter names).
+func parsePromLabels(line string) (value float64, labels map[string]string, ok bool) {
+	open, close := strings.IndexByte(line, '{'), strings.LastIndexByte(line, '}')
+	if open < 0 || close < open {
+		return 0, nil, false
+	}
+	fields := strings.Fields(line[close+1:])
+	if len(fields) == 0 {
+		return 0, nil, false
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return 0, nil, false
+	}
+	labels = map[string]string{}
+	rest := line[open+1 : close]
+	for rest != "" {
+		eq := strings.IndexByte(rest, '=')
+		if eq < 0 || eq+1 >= len(rest) || rest[eq+1] != '"' {
+			break
+		}
+		key := strings.TrimSpace(strings.TrimLeft(rest[:eq], ","))
+		end := strings.IndexByte(rest[eq+2:], '"')
+		if end < 0 {
+			break
+		}
+		labels[key] = rest[eq+2 : eq+2+end]
+		rest = rest[eq+2+end+1:]
+	}
+	return v, labels, true
+}
 
 // parsePromLine parses one Prometheus text-format line:
 //

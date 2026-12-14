@@ -5,6 +5,9 @@
   "queue" .Values.router.queue
   "polling" (dict "health_ms" .Values.router.polling.healthMs "scrape_ms" .Values.router.polling.scrapeMs)
   "state" (dict "backend" .Values.state.backend "sync_interval_ms" .Values.state.syncIntervalMs)
+  "kv_events" (dict "enabled" .Values.router.kvEvents.enabled "port" (int .Values.router.kvEvents.port) "topic" .Values.router.kvEvents.topic "tokenize_timeout_ms" (int .Values.router.kvEvents.tokenizeTimeoutMs))
+  "lora_routing" (dict "disabled" .Values.router.loraRouting.disabled)
+  "tenants" (dict "header" .Values.router.tenants.header "default_weight" .Values.router.tenants.defaultWeight "weights" .Values.router.tenants.weights "max_inflight" .Values.router.tenants.maxInflight)
 -}}
 {{- if .Values.router.backends }}
 {{- $_ := set $cfg "backends" .Values.router.backends }}

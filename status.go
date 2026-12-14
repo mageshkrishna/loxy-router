@@ -9,18 +9,18 @@ import (
 func statusHandler(pool *BackendPool, store *StateStore, gate *Gate) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		type backendEntry struct {
-			Name               string    `json:"name"`
-			URL                string    `json:"url"`
-			Type               string    `json:"type"`
-			Status             string    `json:"status"`
-			Warm               bool      `json:"warm"`
-			LoadedModels       []string  `json:"loaded_models,omitempty"`
-			VRAMUsedPct        float64   `json:"vram_used_pct"`
-			QueueDepth         int       `json:"queue_depth"`
-			Inflight           int64     `json:"inflight"`
-			EffectiveConcurrent int      `json:"effective_concurrent"` // 0 = unlimited
-			PerTokenMs         int64     `json:"per_token_ms"`
-			LastScraped        time.Time `json:"last_scraped,omitempty"`
+			Name                string    `json:"name"`
+			URL                 string    `json:"url"`
+			Type                string    `json:"type"`
+			Status              string    `json:"status"`
+			Warm                bool      `json:"warm"`
+			LoadedModels        []string  `json:"loaded_models,omitempty"`
+			VRAMUsedPct         float64   `json:"vram_used_pct"`
+			QueueDepth          int       `json:"queue_depth"`
+			Inflight            int64     `json:"inflight"`
+			EffectiveConcurrent int       `json:"effective_concurrent"` // 0 = unlimited
+			PerTokenMs          int64     `json:"per_token_ms"`
+			LastScraped         time.Time `json:"last_scraped,omitempty"`
 		}
 		type response struct {
 			Gate     GateStats      `json:"gate"`

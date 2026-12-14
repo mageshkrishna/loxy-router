@@ -13,6 +13,8 @@ import (
 // (health, inflight, warmth, per-token latency) are read live from the pool and
 // store instead, so only monotonic counters need to live here.
 type Metrics struct {
+	kv *KVIndex // exact KV-cache index; nil when kv_events is off
+
 	mu       sync.Mutex
 	requests map[requestKey]int64
 	routes   map[string]int64
@@ -47,6 +49,9 @@ func (m *Metrics) IncRoute(reason string) {
 	m.routes[reason]++
 	m.mu.Unlock()
 }
+
+// IncPD counts a prefill/decode outcome.
+func (m *Metrics) IncPD(outcome string) { m.IncRoute("pd:" + outcome) }
 
 func (m *Metrics) routeSnapshot() map[string]int64 {
 	m.mu.Lock()
@@ -93,6 +98,13 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 		b.WriteString("# TYPE scheduler_backend_inflight gauge\n")
 		for _, backend := range pool.All() {
 			fmt.Fprintf(&b, "scheduler_backend_inflight{backend=%q} %d\n", backend.Name, backend.Inflight())
+		}
+		if metrics.kv != nil {
+			b.WriteString("# HELP scheduler_kv_index_blocks KV cache blocks LoxyRouter knows each backend holds (from its cache events).\n")
+			b.WriteString("# TYPE scheduler_kv_index_blocks gauge\n")
+			for name, n := range metrics.kv.Size() {
+				fmt.Fprintf(&b, "scheduler_kv_index_blocks{backend=%q} %d\n", name, n)
+			}
 		}
 		b.WriteString("# HELP scheduler_backend_inflight_remote Requests other replicas have in flight on this backend (shared state only).\n")
 		b.WriteString("# TYPE scheduler_backend_inflight_remote gauge\n")
@@ -179,8 +191,17 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 		b.WriteString("# HELP scheduler_route_decisions_total Requests placed, by the rule that chose the backend (plugin, affinity, prefix, score)\n")
 		b.WriteString("# TYPE scheduler_route_decisions_total counter\n")
 		routes := metrics.routeSnapshot()
-		for _, reason := range []string{RoutePlugin, RouteAffinity, RoutePrefix, RouteScore, RouteFallback} {
+		for _, reason := range []string{RoutePlugin, RouteAffinity, RouteLoRA, RouteKVCache, RoutePrefix, RouteScore, RouteFallback} {
 			fmt.Fprintf(&b, "scheduler_route_decisions_total{reason=%q} %d\n", reason, routes[reason])
+		}
+		// Prefill placements, by the same rules (prefill is where cache hits pay).
+		for _, reason := range []string{RouteKVCache, RoutePrefix, RouteScore} {
+			fmt.Fprintf(&b, "scheduler_route_decisions_total{reason=%q} %d\n", "prefill_"+reason, routes["prefill_"+reason])
+		}
+		b.WriteString("# HELP scheduler_pd_requests_total Requests by prefill/decode outcome (disaggregated, prefill_failed)\n")
+		b.WriteString("# TYPE scheduler_pd_requests_total counter\n")
+		for _, k := range []string{"disaggregated", "prefill_failed"} {
+			fmt.Fprintf(&b, "scheduler_pd_requests_total{outcome=%q} %d\n", k, routes["pd:"+k])
 		}
 
 		w.Write([]byte(b.String()))

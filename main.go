@@ -60,6 +60,7 @@ func main() {
 	go conv.ReapLoop(conversationTTL)
 
 	gate := NewGate(0, cfg.queueLimits())
+	gate.SetTenants(cfg.Tenants)
 	// The gate's global limit is the live sum of every backend's capacity, so it
 	// engages for priority ordering exactly when all backends are full — never
 	// rejecting while a backend is free, never admitting past real capacity. When
@@ -68,6 +69,16 @@ func main() {
 	gate.SetLimitFunc(pool.TotalConcurrency)
 	sched := NewScheduler(pool, store, conv)
 	sched.SetPrefixConfig(cfg.Prefix)
+	sched.noLoRA = cfg.LoRARouting.Disabled
+	metrics := NewMetrics()
+
+	// Exact KV-cache routing: follow each vLLM backend's cache events.
+	if cfg.KVEvents.Enabled {
+		index := NewKVIndex()
+		go NewKVEvents(cfg.KVEvents, pool, index).Run(ctx)
+		sched.SetKVIndex(index, NewTokenizer(cfg.KVEvents.tokenizeTimeout()))
+		metrics.kv = index
+	}
 
 	// Shared state: with Redis, any number of replicas share inflight counts
 	// (so max_concurrent is a cluster-wide cap) and conversation pins.
@@ -93,8 +104,13 @@ func main() {
 		slog.Error("unknown state.backend (want memory or redis)", "value", cfg.State.Backend)
 		os.Exit(1)
 	}
-	metrics := NewMetrics()
 	proxy := NewProxy(sched, gate, metrics, cfg.responseHeaderTimeout())
+	proxy.tenantHeader = cfg.Tenants.header()
+	for _, b := range cfg.Backends {
+		if strings.EqualFold(strings.TrimSpace(b.Role), RolePrefill) {
+			proxy.disagg = true
+		}
+	}
 
 	mux := http.NewServeMux()
 	// Proxy and status carry routing/state detail, so they sit behind auth.

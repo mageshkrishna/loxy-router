@@ -43,6 +43,17 @@ type Config struct {
 
 	// Polling tunes how often backends are health-checked and scraped.
 	Polling PollingConfig `yaml:"polling"`
+
+	// Tenants sets fair sharing of admission slots between tenants.
+	Tenants TenantConfig `yaml:"tenants"`
+
+	// LoRARouting tunes LoRA-adapter-aware routing (on by default).
+	LoRARouting struct {
+		Disabled bool `yaml:"disabled"`
+	} `yaml:"lora_routing"`
+
+	// KVEvents enables exact KV-cache routing from vLLM cache events.
+	KVEvents KVEventsConfig `yaml:"kv_events"`
 }
 
 // PollingConfig: every replica checks every backend, so with many replicas
@@ -124,6 +135,15 @@ type BackendConfig struct {
 	VRAMTotalMB   int64    `yaml:"vram_total_mb"`  // optional: total GPU VRAM in MB, enables VRAM guard for Ollama
 	MaxConcurrent int      `yaml:"max_concurrent"` // optional: hard concurrency cap for this backend; 0 = auto-compute from VRAM
 	APIKey        string   `yaml:"api_key"`        // optional: credential sent to this backend; overrides backend_api_key; "" = inherit global
+
+	// KVEventsEndpoint is where this backend publishes KV cache events, e.g.
+	// tcp://10.0.0.5:5557. Default: the backend's host on kv_events.port.
+	KVEventsEndpoint string `yaml:"kv_events_endpoint"`
+
+	// Role splits prefill from decode (vLLM disaggregated serving):
+	// "prefill" backends only compute prompts' KV cache, "decode" backends
+	// generate from KV cache transferred to them, "" serves whole requests.
+	Role string `yaml:"role"`
 }
 
 // queueLimits returns the per-priority limits, applying sensible defaults for any

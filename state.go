@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -22,7 +23,36 @@ type BackendState struct {
 	QueueDepth    int     // requests waiting, not yet running
 	Inflight      int64   // requests currently running
 	LastScraped   time.Time
+
+	// LoRA (vLLM): adapters this backend serves, which of them are active on
+	// the GPU right now (running or waiting requests), and how many adapter
+	// slots it has (--max-loras). All names normalized.
+	LoRAAdapters []string
+	ActiveLoRAs  []string
+	MaxLoRAs     int
 }
+
+func (s BackendState) hasAdapter(model string) bool { return slices.Contains(s.LoRAAdapters, model) }
+
+// loraCostMs is the extra wait to serve adapter model on a backend whose
+// loaded adapters are `loaded`: 0 if it's loaded, the load time if a slot is
+// free, a swap (wait for a slot to drain, evict an adapter) if all are taken.
+func (s BackendState) loraCostMs(model string, loaded []string) float64 {
+	if !s.hasAdapter(model) || slices.Contains(loaded, model) {
+		return 0
+	}
+	if s.MaxLoRAs == 0 || len(loaded) < s.MaxLoRAs {
+		return loraLoadMs
+	}
+	return loraSwapMs
+}
+
+// Measured adapter costs vary with rank and size; these only need to order
+// pods sensibly: active < free slot < full.
+const (
+	loraLoadMs = 300
+	loraSwapMs = 3000
+)
 
 // StateStore is a thread-safe map of backend name → BackendState.
 type StateStore struct {
