@@ -1,0 +1,18 @@
+LoxyRouter {{ .Chart.AppVersion }} installed as {{ include "loxy.fullname" . }} (mode: {{ .Values.mode }}, state: {{ .Values.state.backend }}).
+{{- if eq (include "loxy.epp" .) "true" }}
+
+Endpoint picker: {{ include "loxy.fullname" . }}:{{ .Values.endpointPicker.grpcPort }}
+{{- if .Values.inferencePool.create }}
+InferencePool:   {{ .Values.inferencePool.name | default (include "loxy.fullname" .) }}  (point an HTTPRoute backendRef at it{{ if .Values.httpRoute.create }}; created: {{ include "loxy.fullname" . }}{{ end }})
+{{- end }}
+{{- else }}
+
+Send OpenAI/Ollama requests to http://{{ include "loxy.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.httpPort }}
+{{- end }}
+{{- if .Values.discovery.enabled }}
+Discovering pods via: {{ include "loxy.discoveryService" . }}  ports {{ .Values.discovery.ports }}
+{{- end }}
+
+Watch routing decisions:
+  kubectl logs -l app.kubernetes.io/instance={{ .Release.Name }} -f | grep request
+  kubectl port-forward svc/{{ include "loxy.fullname" . }} {{ .Values.service.httpPort }} && curl -s localhost:{{ .Values.service.httpPort }}/metrics | grep route_decisions

@@ -146,7 +146,12 @@ Tell me what you found and changed at each step.
 | **Monitoring** | Prometheus `/metrics`, a live `/status` page, and a count of why each request went where it did. |
 | **Auth both ways** | API keys for your clients, and a separate key for your GPU servers. Client keys never leak through. |
 | **Custom routing** | Override placement for any model with a one-method Go plugin (`SchedulerPlugin`). |
-| **One binary** | No database, no Kubernetes, no sidecar. Also ships as a Docker image. |
+| **Exact KV-cache routing** (new, experimental) | Follows vLLM's own cache events to send a prompt to the GPU that really holds it. [Details](docs/routing-features.md) |
+| **LoRA-aware routing** (new) | Keeps each LoRA adapter on GPUs that already have it loaded. |
+| **Tenant fairness** (new) | `X-Tenant` header + weights: one team's batch job can't starve everyone else. |
+| **Prefill/decode split** (new, experimental) | Runs the prompt on one vLLM server and generation on another (NIXL). |
+| **Kubernetes gateway mode** (new) | Plugs into Envoy Gateway, kgateway, agentgateway or Istio as the Gateway API Inference Extension's *endpoint picker*, finds vLLM pods by itself, and scales to many replicas with Redis. Helm chart included. [Guide](docs/kubernetes.md) |
+| **One binary** | No database and no sidecar. Runs on a laptop, a GPU box or Kubernetes. Also ships as a Docker image. |
 
 Running several GPUs in one box with Ollama? See [`examples/multi-gpu-ollama`](examples/multi-gpu-ollama).
 
@@ -158,6 +163,7 @@ Running several GPUs in one box with Ollama? See [`examples/multi-gpu-ollama`](e
 |---|---|
 | [How it works](docs/how-it-works.md) | How a backend is chosen, step by step |
 | [Configuration](docs/configuration.md) | All options, headers, endpoints, production tips |
+| [Kubernetes](docs/kubernetes.md) | Run it as the endpoint picker behind a Gateway API inference gateway |
 | [Benchmarks](docs/benchmarks.md) | Full numbers and how to reproduce them |
 | [When to use what](docs/comparison.md) | LoxyRouter vs nginx, LiteLLM, llama-swap, Olla |
 | [Use cases](docs/use-cases.md) | "I have setup X — does this help?" |

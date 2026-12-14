@@ -43,6 +43,41 @@ listen: ":8080"
 #   max_load_skew: 4   # give up the cache hit if the owner has this many more
 #                      # requests than the least-loaded warm backend
 #
+# kv_events: EXACT prefix-cache routing for vLLM. LoxyRouter subscribes to each
+# vLLM server's KV cache events (ZMQ) and keeps a live map of which server holds
+# which prompt blocks; a request goes to the server that really holds the most
+# of it (evictions included), instead of where a hash says it should be. Start
+# vLLM with:
+#   --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5557"}'
+# Servers without events keep the hash-based prefix_routing above.
+# kv_events:
+#   enabled: true
+#   port: 5557               # where vLLM publishes; per-backend kv_events_endpoint overrides
+#   tokenize_timeout_ms: 500 # bound on the /tokenize call; on timeout, hash routing
+#
+# lora_routing: requests for a LoRA adapter go to servers that have it loaded
+# (or a free adapter slot), within max_load_skew of the least-loaded server.
+# On by default; adapters are read from vLLM's /v1/models and /metrics.
+# lora_routing:
+#   disabled: false
+#
+# tenants: fair sharing of admission slots between tenants (weighted fair
+# queuing within each priority). The tenant comes from a request header;
+# requests without it share "default". Cost = estimated tokens, so a tenant
+# sending huge prompts is charged for them.
+# tenants:
+#   header: X-Tenant
+#   weights: {team-a: 3, team-b: 1}   # default 1
+#   max_inflight: {batch-jobs: 8}     # cap a tenant's running requests
+#
+# Prefill/decode disaggregation (vLLM NixlConnector): give backends a role.
+# Requests run the prompt on a "prefill" server (chosen with prefix/KV routing),
+# then stream from a "decode" server that pulls the KV cache over NIXL. Both
+# servers need --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_both"}'.
+#   backends:
+#     - {name: p0, url: "http://10.0.0.1:8000", type: vllm, role: prefill}
+#     - {name: d0, url: "http://10.0.0.2:8000", type: vllm, role: decode}
+#
 # timeouts: network deadlines that catch a dead/wedged backend without cutting
 #   off legitimate long streams. Both optional; defaults shown.
 # timeouts:
@@ -87,3 +122,41 @@ backends:
   #   type: vllm
   #   models:
   #     - mistral-7b
+
+# ── Kubernetes: endpoint-picker mode ─────────────────────────────────────────
+# Let a Gateway API inference gateway (Envoy Gateway, kgateway, agentgateway,
+# Istio, GKE) ask LoxyRouter which pod should take each request. The HTTP
+# proxy above keeps working; this adds a gRPC door. See docs/kubernetes.md.
+# endpoint_picker:
+#   enabled: true
+#   grpc_port: 9002     # InferencePool endpointPickerRef.port
+#   health_port: 9003   # plaintext gRPC health: services "liveness", "readiness"
+#   tls: true           # self-signed; gateways expect TLS by default
+#   fallbacks: 0        # extra next-best endpoints; 0 for agentgateway (rejects lists)
+
+# Find model-server pods by resolving a (headless) Service instead of listing
+# them under backends. Each pod becomes a backend named "ip:port".
+# discovery:
+#   mode: dns           # or kubernetes: watch EndpointSlices (instant; needs RBAC)
+#   service: vllm-qwen-pods.default.svc.cluster.local
+#   port: 8000
+#   type: vllm
+#   models: ["qwen"]
+#   interval_secs: 5
+
+# ── Running several replicas ─────────────────────────────────────────────────
+# memory (default): one replica, nothing else to run.
+# redis: any number of replicas share inflight counts (max_concurrent becomes a
+# cluster-wide cap) and conversation pins. Also settable with -state / -redis-addr
+# flags or LOXY_STATE_BACKEND / LOXY_REDIS_ADDR / LOXY_REDIS_PASSWORD env vars.
+# state:
+#   backend: redis
+#   redis:
+#     addr: "redis:6379"
+#     key_prefix: loxy
+#   sync_interval_ms: 250
+
+# How often every replica health-checks and scrapes every backend.
+# polling:
+#   health_ms: 5000
+#   scrape_ms: 2000

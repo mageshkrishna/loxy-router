@@ -39,3 +39,4 @@ config.local.yaml
 # benchmark build artifact
 bench/modal/loxy-router
 __pycache__/
+test/e2e/loxy-router

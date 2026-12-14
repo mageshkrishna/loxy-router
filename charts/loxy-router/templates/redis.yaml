@@ -1,0 +1,67 @@
+{{- if and .Values.redis.deploy (eq .Values.state.backend "redis") (not .Values.state.redis.addr) }}
+# Single-node Redis holding only short-lived routing state (inflight counts,
+# conversation pins). Losing it is harmless: counts rebuild as requests finish.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "loxy.fullname" . }}-redis
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "loxy.baseSelectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "loxy.baseSelectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+        - name: redis
+          image: {{ .Values.redis.image }}
+          args:
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            {{- if or .Values.state.redis.existingSecret .Values.state.redis.password }}
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            {{- end }}
+          {{- if or .Values.state.redis.existingSecret .Values.state.redis.password }}
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "loxy.redisSecretName" . }}
+                  key: {{ .Values.state.redis.existingSecretKey }}
+          {{- end }}
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            tcpSocket: {port: redis}
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "loxy.fullname" . }}-redis
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    {{- include "loxy.baseSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+{{- end }}

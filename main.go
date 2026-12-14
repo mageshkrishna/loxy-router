@@ -28,21 +28,39 @@ func main() {
 	setupLogging()
 
 	cfgPath := flag.String("config", "", "path to config file (optional — auto-discovers local Ollama if omitted)")
+	stateFlag := flag.String("state", "", `where routing state lives: "memory" (one replica) or "redis" (many); overrides config and LOXY_STATE_BACKEND`)
+	redisFlag := flag.String("redis-addr", "", "Redis host:port for -state redis; overrides config and LOXY_REDIS_ADDR")
 	flag.Parse()
 
 	cfg := loadConfig(*cfgPath)
+	applyEnv(&cfg)
+	if *stateFlag != "" {
+		cfg.State.Backend = *stateFlag
+	}
+	if *redisFlag != "" {
+		cfg.State.Redis.Addr = *redisFlag
+	}
+
+	// Trap SIGINT/SIGTERM so a rolling deploy or autoscaler can stop us without
+	// cutting off in-flight token streams mid-response.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	pool := NewBackendPool(cfg.Backends, cfg.BackendAPIKey)
-	go pool.HealthLoop(5 * time.Second)
+	go pool.HealthLoop(cfg.Polling.health())
+	if cfg.Discovery.enabled() {
+		go NewDiscoverer(cfg.Discovery, cfg.Backends, cfg.BackendAPIKey, pool).Run(ctx)
+	}
 
 	store := NewStateStore()
 	scraper := NewScraper(pool, store)
-	go scraper.Run(2 * time.Second)
+	go scraper.Run(cfg.Polling.scrape())
 
 	conv := NewConversationStore(conversationTTL)
 	go conv.ReapLoop(conversationTTL)
 
 	gate := NewGate(0, cfg.queueLimits())
+	gate.SetTenants(cfg.Tenants)
 	// The gate's global limit is the live sum of every backend's capacity, so it
 	// engages for priority ordering exactly when all backends are full — never
 	// rejecting while a backend is free, never admitting past real capacity. When
@@ -51,8 +69,48 @@ func main() {
 	gate.SetLimitFunc(pool.TotalConcurrency)
 	sched := NewScheduler(pool, store, conv)
 	sched.SetPrefixConfig(cfg.Prefix)
+	sched.noLoRA = cfg.LoRARouting.Disabled
 	metrics := NewMetrics()
+
+	// Exact KV-cache routing: follow each vLLM backend's cache events.
+	if cfg.KVEvents.Enabled {
+		index := NewKVIndex()
+		go NewKVEvents(cfg.KVEvents, pool, index).Run(ctx)
+		sched.SetKVIndex(index, NewTokenizer(cfg.KVEvents.tokenizeTimeout()))
+		metrics.kv = index
+	}
+
+	// Shared state: with Redis, any number of replicas share inflight counts
+	// (so max_concurrent is a cluster-wide cap) and conversation pins.
+	// The cluster outlives the signal: it must keep releasing slots while
+	// in-flight requests drain, so it stops only after both doors are closed.
+	clusterCtx, stopCluster := context.WithCancel(context.Background())
+	defer stopCluster()
+	clusterDone := make(chan struct{})
+	switch {
+	case cfg.State.shared():
+		cluster, err := NewCluster(ctx, cfg.State, pool)
+		if err != nil {
+			slog.Error("shared state", "err", err.Error())
+			os.Exit(1)
+		}
+		sched.SetCluster(cluster, cluster.ConvStore(conversationTTL))
+		// Queue by this replica's share of what the cluster has left.
+		gate.SetLimitFunc(pool.LocalConcurrency)
+		go func() { cluster.Run(clusterCtx); close(clusterDone) }()
+	case cfg.State.Backend == "" || strings.EqualFold(cfg.State.Backend, "memory"):
+		close(clusterDone)
+	default:
+		slog.Error("unknown state.backend (want memory or redis)", "value", cfg.State.Backend)
+		os.Exit(1)
+	}
 	proxy := NewProxy(sched, gate, metrics, cfg.responseHeaderTimeout())
+	proxy.tenantHeader = cfg.Tenants.header()
+	for _, b := range cfg.Backends {
+		if strings.EqualFold(strings.TrimSpace(b.Role), RolePrefill) {
+			proxy.disagg = true
+		}
+	}
 
 	mux := http.NewServeMux()
 	// Proxy and status carry routing/state detail, so they sit behind auth.
@@ -78,14 +136,28 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// Trap SIGINT/SIGTERM so a rolling deploy or autoscaler can stop us without
-	// cutting off in-flight token streams mid-response.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// Endpoint-picker mode: answer a Kubernetes inference gateway's "which pod?"
+	// over gRPC with the same scheduler. It shares the pool, so inflight counts
+	// from both doors feed the same load picture.
+	eppDone := make(chan struct{})
+	if cfg.EPP.Enabled {
+		picker := NewEndpointPicker(sched, metrics, cfg.EPP.Fallbacks)
+		go func() {
+			defer close(eppDone)
+			if err := runEndpointPicker(ctx, cfg.EPP, picker, pool, cfg.shutdownTimeout()); err != nil {
+				slog.Error("endpoint picker exited", "err", err.Error())
+				os.Exit(1)
+			}
+		}()
+	} else {
+		close(eppDone)
+	}
 
 	go func() {
 		slog.Info("starting", "version", version, "listen", cfg.Listen,
-			"backends", len(cfg.Backends), "auth", len(cfg.APIKeys) > 0)
+			"backends", len(cfg.Backends), "auth", len(cfg.APIKeys) > 0,
+			"endpoint_picker", cfg.EPP.Enabled, "discovery", cfg.Discovery.Service,
+			"state", cfg.State.Backend)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server exited", "err", err.Error())
 			os.Exit(1)
@@ -102,6 +174,9 @@ func main() {
 		slog.Error("graceful shutdown timed out, forcing exit", "err", err.Error())
 		os.Exit(1)
 	}
+	<-eppDone
+	stopCluster()
+	<-clusterDone
 	slog.Info("shutdown complete")
 }
 

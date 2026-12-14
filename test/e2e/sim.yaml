@@ -1,0 +1,45 @@
+# Three fake vLLM pods (llm-d-inference-sim): vLLM-compatible API and
+# /metrics, no GPU. Echo mode returns the prompt, with small fixed latencies.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-sim
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: vllm-sim
+  template:
+    metadata:
+      labels:
+        app: vllm-sim
+    spec:
+      # Keep a terminating pod serving while it is removed from the Service
+      # endpoints, so routers stop picking it before it stops answering.
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: vllm-sim
+          image: ghcr.io/llm-d/llm-d-inference-sim:v1.2.0
+          args:
+            - --model
+            - Qwen/Qwen3-32B
+            - --port
+            - "8000"
+            - --mode
+            - echo
+            - --max-num-seqs
+            - "8"
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 8
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests: {cpu: 10m}

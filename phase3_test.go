@@ -329,12 +329,12 @@ func TestAutoConcurrent(t *testing.T) {
 	const GB = 1024 * MB
 
 	tests := []struct {
-		name         string
-		vramTotalMB  int64
-		modelBytes   int64
-		isCPU        bool
-		wantMin      int64
-		wantMax      int64
+		name        string
+		vramTotalMB int64
+		modelBytes  int64
+		isCPU       bool
+		wantMin     int64
+		wantMax     int64
 	}{
 		{
 			name:        "3B model on A100 40GB GPU",
@@ -543,9 +543,9 @@ func TestPerTokenEWMA(t *testing.T) {
 
 func TestTokenCount(t *testing.T) {
 	tests := []struct {
-		name  string
-		feed  []string // fed to observe() in pieces, to exercise chunk boundaries
-		want  int
+		name string
+		feed []string // fed to observe() in pieces, to exercise chunk boundaries
+		want int
 	}{
 		{
 			name: "ollama streaming uses exact eval_count",

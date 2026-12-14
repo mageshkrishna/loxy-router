@@ -65,7 +65,7 @@ Each item links back to the gap it closes. Items are ordered by impact vs. effor
 
 **What it closes:** Currently requires a restart to add or remove backends.
 
-**What it takes:** Watch the config file for changes (inotify); hot-reload the backend list without dropping in-flight requests. Full k8s service-watch is a later milestone; config-reload unblocks the manual-but-dynamic case first.
+**Status:** On Kubernetes this is done: `discovery:` re-resolves a headless Service and pods join or leave the pool without a restart (see [kubernetes.md](kubernetes.md)). Still open outside Kubernetes: watch the config file and hot-reload `backends:` with the same `BackendPool.Sync`.
 
 ---
 

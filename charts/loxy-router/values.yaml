@@ -1,0 +1,199 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# LoxyRouter Helm values. Common setups:
+#
+#   Endpoint picker behind an inference gateway (default):
+#     helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router \
+#       --set discovery.podSelector.app=vllm-qwen --set discovery.models={qwen}
+#
+#   Several replicas (needs shared state):
+#     --set replicaCount=3 --set state.backend=redis --set redis.deploy=true
+#
+#   Plain HTTP proxy (no gateway):
+#     --set mode=proxy
+# ─────────────────────────────────────────────────────────────────────────────
+
+# endpointPicker: the gateway asks LoxyRouter "which pod?" over gRPC (ext_proc).
+# proxy:          clients send requests to LoxyRouter's HTTP service directly.
+mode: endpointPicker
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/mageshkrishna/loxy-router
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# ── Routing ──────────────────────────────────────────────────────────────────
+router:
+  prefixRouting:
+    disabled: false
+    bytes: 1024
+    maxLoadSkew: 4
+  queue:
+    interactive: 50
+    batch: 200
+    background: 100
+  polling:
+    healthMs: 5000
+    scrapeMs: 2000
+  # Exact KV-cache routing: subscribe to each vLLM pod's KV cache events and
+  # route to the pod that really holds a request's prefix. Start vLLM with
+  #   --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5557"}'
+  # and let the router reach that port (NetworkPolicy). Pods without events
+  # keep hash-based prefix routing.
+  kvEvents:
+    enabled: false
+    port: 5557
+    topic: ""
+    tokenizeTimeoutMs: 500
+  # LoRA: prefer pods with the request's adapter loaded (or a free slot).
+  loraRouting:
+    disabled: false
+  # Fair sharing of admission slots between tenants (proxy mode; in
+  # endpointPicker mode the gateway does admission).
+  tenants:
+    header: X-Tenant
+    defaultWeight: 1
+    weights: {}       # e.g. {team-a: 3, team-b: 1}
+    maxInflight: {}   # e.g. {batch-jobs: 8}
+  # Static backends, in addition to discovered pods. Same fields as config.yaml.
+  # In endpointPicker mode their url must use an IP address.
+  backends: []
+  # Anything else from config.yaml, merged in as-is.
+  extraConfig: {}
+
+# ── Endpoint picker (mode: endpointPicker) ──────────────────────────────────
+endpointPicker:
+  grpcPort: 9002
+  healthPort: 9003
+  tls: true          # gateways dial the picker over TLS by default
+  # Next-best endpoints sent after the chosen one so a retrying gateway can skip
+  # a pod that just died. 0 for agentgateway (v1.8.1 rejects a list); 2 for
+  # Envoy-based gateways.
+  fallbacks: 0
+
+# ── Finding model-server pods ────────────────────────────────────────────────
+discovery:
+  enabled: true
+  # Labels of your vLLM/Ollama pods. Also used as the InferencePool selector.
+  podSelector:
+    app: vllm-qwen
+  # Model server port(s) on each pod. Several ports = several backends per pod.
+  ports: [8000]
+  type: vllm
+  models: []         # served model names; empty = any model
+  vramTotalMb: 0
+  maxConcurrent: 0   # per-pod hard cap; 0 = computed from the KV cache
+  # kubernetes: watch the Service's EndpointSlices. A pod that starts
+  #   terminating is dropped within milliseconds, the same moment the gateway
+  #   drops it (the chart creates the RBAC it needs).
+  # dns: re-resolve the headless Service every intervalSecs; no API access,
+  #   but for up to one interval it may pick a pod the gateway already dropped.
+  mode: kubernetes
+  intervalSecs: 5
+  # Create a headless Service over podSelector to resolve pod IPs from.
+  createHeadlessService: true
+  # Or point at an existing headless Service's DNS name instead.
+  serviceName: ""
+
+# ── Gateway API objects (mode: endpointPicker) ──────────────────────────────
+inferencePool:
+  create: true
+  name: ""           # default: <release fullname>
+  failureMode: FailOpen   # FailOpen | FailClose
+  appProtocol: ""    # "" (http) | kubernetes.io/h2c
+
+httpRoute:
+  create: false
+  gateway:
+    name: inference-gateway
+    namespace: ""
+  pathPrefix: /
+
+# ── Shared state ────────────────────────────────────────────────────────────
+# memory: one replica, nothing else to run.
+# redis:  any number of replicas share inflight counts (max_concurrent stays a
+#         cluster-wide cap) and conversation pins. Prefix routing needs no
+#         shared state: every replica hashes prompts the same way.
+state:
+  backend: memory
+  syncIntervalMs: 250
+  # The chart refuses replicaCount > 1 or autoscaling with memory state,
+  # because each replica would see only part of the load. Set true to allow it
+  # anyway (routing still works, the caps become per-replica).
+  allowSplitState: false
+  redis:
+    addr: ""          # external Redis host:port; empty + redis.deploy = bundled
+    db: 0
+    tls: false
+    keyPrefix: loxy
+    username: ""
+    # Password from an existing Secret (recommended) ...
+    existingSecret: ""
+    existingSecretKey: password
+    # ... or set here (stored in a Secret the chart creates).
+    password: ""
+
+# Bundled single-node Redis, for convenience. Not highly available: for
+# production use a managed Redis or a Redis chart and set state.redis.addr.
+redis:
+  deploy: false
+  image: redis:7.4-alpine
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# ── Scaling ─────────────────────────────────────────────────────────────────
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true      # only rendered when more than one replica can run
+  maxUnavailable: 1
+
+# Spread replicas across nodes.
+topologySpread: true
+
+serviceAccount:
+  create: true
+  name: ""           # default: <release fullname>
+  annotations: {}
+
+# ── Pod ─────────────────────────────────────────────────────────────────────
+service:
+  type: ClusterIP
+  httpPort: 8080
+
+resources:
+  requests: {cpu: 250m, memory: 128Mi}
+  limits: {memory: 512Mi}
+
+terminationGracePeriodSeconds: 40
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+extraEnv: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+
+# Prometheus Operator ServiceMonitor for /metrics.
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  labels: {}

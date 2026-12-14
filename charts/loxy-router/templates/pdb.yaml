@@ -1,0 +1,13 @@
+{{- if and .Values.podDisruptionBudget.enabled (eq (include "loxy.multiReplica" .) "true") }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "loxy.fullname" . }}
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "loxy.selectorLabels" . | nindent 6 }}
+{{- end }}

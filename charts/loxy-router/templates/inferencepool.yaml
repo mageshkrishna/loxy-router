@@ -1,0 +1,24 @@
+{{- if and (eq (include "loxy.epp" .) "true") .Values.inferencePool.create }}
+apiVersion: inference.networking.k8s.io/v1
+kind: InferencePool
+metadata:
+  name: {{ .Values.inferencePool.name | default (include "loxy.fullname" .) }}
+  labels:
+    {{- include "loxy.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- toYaml .Values.discovery.podSelector | nindent 6 }}
+  targetPorts:
+    {{- range .Values.discovery.ports }}
+    - number: {{ . }}
+    {{- end }}
+  {{- with .Values.inferencePool.appProtocol }}
+  appProtocol: {{ . }}
+  {{- end }}
+  endpointPickerRef:
+    name: {{ include "loxy.fullname" . }}
+    port:
+      number: {{ .Values.endpointPicker.grpcPort }}
+    failureMode: {{ .Values.inferencePool.failureMode }}
+{{- end }}

@@ -26,7 +26,25 @@ type clientRequest struct {
 	model          string
 	conversationID string
 	priority       Priority
-	prefixKey      uint64 // fingerprint of the prompt's leading bytes; 0 = none
+	prefixKey      uint64  // fingerprint of the prompt's leading bytes; 0 = none
+	rawModel       string  // model as the client wrote it (LoRA adapter names are case-sensitive)
+	body           []byte  // full JSON body, for tokenization (exact KV routing)
+	tenant         string  // who sent it, for fair queuing ("" = default)
+	cost           float64 // estimated tokens (prompt + answer), what fairness shares
+	phase          string  // "prefill" picks among prefill backends; "" among generating ones
+}
+
+// defaultAnswerTokens is the assumed answer length when max_tokens is unset.
+const defaultAnswerTokens = 256
+
+// estimateCost approximates a request's work in tokens: about 4 bytes per
+// prompt token, plus the answer budget. It only has to rank requests by size,
+// so a byte count beats a tokenizer round-trip on every request.
+func estimateCost(body []byte, maxTokens int) float64 {
+	if maxTokens <= 0 {
+		maxTokens = defaultAnswerTokens
+	}
+	return float64(len(body))/4 + float64(maxTokens)
 }
 
 // classify reads the routing attributes from r and returns the raw request body
@@ -38,25 +56,33 @@ type clientRequest struct {
 // prefixBytes is how much of the prompt to fingerprint for prefix-cache routing;
 // 0 skips fingerprinting.
 func classify(r *http.Request, prefixBytes int) (clientRequest, []byte, error) {
-	req := clientRequest{
-		priority:       parsePriority(r.Header.Get(headerPriority)),
-		conversationID: strings.TrimSpace(r.Header.Get(headerConversationID)),
-	}
-
 	var body []byte
 	if r.Body != nil {
 		b, err := io.ReadAll(r.Body)
 		r.Body.Close()
 		if err != nil {
-			return req, nil, err
+			return clientRequest{}, nil, err
 		}
 		body = b
 	}
+	req := classifyParts(r.Header.Get(headerPriority), r.Header.Get(headerConversationID), body, prefixBytes)
+	return req, body, nil
+}
 
+// classifyParts builds the routing attributes from already-extracted header
+// values and the full body. The HTTP proxy and the endpoint picker (which gets
+// headers and body from Envoy, not an *http.Request) both use it.
+func classifyParts(priority, conversationID string, body []byte, prefixBytes int) clientRequest {
+	req := clientRequest{
+		priority:       parsePriority(priority),
+		conversationID: strings.TrimSpace(conversationID),
+	}
 	var payload promptPayload
 	_ = json.Unmarshal(body, &payload) // a missing/!JSON body just yields an empty model.
 	req.model = normalizeModel(payload.Model)
+	req.rawModel = payload.Model
 	req.prefixKey = prefixKey(payload, req.model, prefixBytes)
-
-	return req, body, nil
+	req.body = body
+	req.cost = estimateCost(body, max(payload.MaxTokens, payload.MaxCompletionTokens))
+	return req
 }

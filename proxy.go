@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -25,13 +26,17 @@ type Proxy struct {
 	gate    *Gate
 	metrics *Metrics
 	client  *http.Client
+
+	tenantHeader string // request header naming the tenant, for fair queuing
+	disagg       bool   // some backends have role prefill: run two-phase requests
 }
 
 func NewProxy(sched *Scheduler, gate *Gate, metrics *Metrics, responseHeaderTimeout time.Duration) *Proxy {
 	return &Proxy{
-		sched:   sched,
-		gate:    gate,
-		metrics: metrics,
+		sched:        sched,
+		gate:         gate,
+		metrics:      metrics,
+		tenantHeader: TenantConfig{}.header(),
 		// No overall client timeout: a streaming LLM response runs for minutes and
 		// a total deadline would truncate it. Instead bound the points where a dead
 		// or wedged backend would otherwise pin a request goroutine forever —
@@ -65,13 +70,28 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Admission control: reject fast when the request's priority tier is full.
 	// Pass the request context so a client disconnect frees the queued slot.
-	if !p.gate.Acquire(req.priority, r.Context()) {
+	// Within a priority, tenants share slots by weight (fair queuing).
+	req.tenant = tenantOf(r.Header.Get(p.tenantHeader))
+	if !p.gate.AcquireFor(req.priority, req.tenant, req.cost, r.Context()) {
 		slog.Warn("admission rejected",
-			"model", req.model, "priority", req.priority.String(), "path", r.URL.Path)
+			"model", req.model, "priority", req.priority.String(), "tenant", req.tenant, "path", r.URL.Path)
 		writeJSONError(w, http.StatusServiceUnavailable, "overloaded, try again later")
 		return
 	}
-	defer p.gate.Release()
+	defer p.gate.ReleaseFor(req.tenant)
+
+	// Prefill/decode disaggregation: when prefill backends exist, run the
+	// prompt there first and send decode the KV cache's location.
+	if p.disagg {
+		ensureRequestID(r)
+		if out, perr := p.prefill(r, req, body); perr == nil {
+			body = out
+			p.metrics.IncPD("disaggregated")
+		} else if !errors.Is(perr, errNoPrefill) {
+			slog.Warn("prefill failed, serving whole on decode", "err", perr.Error())
+			p.metrics.IncPD("prefill_failed")
+		}
+	}
 
 	tried := map[string]bool{}
 	retries := 0
@@ -88,13 +108,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// concurrency limit). If we lose the race — another request filled the
 		// last slot between selection and reservation — exclude this backend and
 		// pick another, so max_concurrent is a hard cap, not a best-effort one.
-		if !backend.tryReserve() {
+		slot, ok := p.sched.Reserve(backend)
+		if !ok {
 			continue
 		}
 		p.metrics.IncRoute(reason)
+		loraDone := p.sched.loraBegin(backend, req.model)
 		resp, ferr := p.forward(r, backend, body)
 		if ferr != nil {
-			backend.decInflight()
+			slot.Release()
+			loraDone()
 			// If the client disconnected, the forward fails with a cancelled
 			// context. Don't retry across every other backend for a request whose
 			// caller is already gone.
@@ -110,7 +133,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status := resp.StatusCode
 		res := p.stream(w, resp)
 		latencyMs := time.Since(start).Milliseconds()
-		backend.decInflight()
+		slot.Release()
+		loraDone()
 
 		// Per-token latency measures pure generation speed so a long answer doesn't
 		// make a backend look slow. Crucially it must EXCLUDE one-time costs — model

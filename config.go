@@ -28,6 +28,53 @@ type Config struct {
 
 	// Timeouts bound the network deadlines that protect against hung connections.
 	Timeouts TimeoutConfig `yaml:"timeouts"`
+
+	// EPP runs LoxyRouter as a Kubernetes Gateway API Inference Extension
+	// endpoint picker, next to (not instead of) the HTTP proxy. See epp.go.
+	EPP EPPConfig `yaml:"endpoint_picker"`
+
+	// Discovery finds model-server pods at runtime instead of (or as well as)
+	// listing them under backends. See discovery.go.
+	Discovery DiscoveryConfig `yaml:"discovery"`
+
+	// State picks where routing state lives: in memory (one replica) or in
+	// Redis (many replicas). See cluster.go.
+	State StateConfig `yaml:"state"`
+
+	// Polling tunes how often backends are health-checked and scraped.
+	Polling PollingConfig `yaml:"polling"`
+
+	// Tenants sets fair sharing of admission slots between tenants.
+	Tenants TenantConfig `yaml:"tenants"`
+
+	// LoRARouting tunes LoRA-adapter-aware routing (on by default).
+	LoRARouting struct {
+		Disabled bool `yaml:"disabled"`
+	} `yaml:"lora_routing"`
+
+	// KVEvents enables exact KV-cache routing from vLLM cache events.
+	KVEvents KVEventsConfig `yaml:"kv_events"`
+}
+
+// PollingConfig: every replica checks every backend, so with many replicas
+// and many pods you may want to poll less often. Zero selects the default.
+type PollingConfig struct {
+	HealthMs int `yaml:"health_ms"` // default 5000
+	ScrapeMs int `yaml:"scrape_ms"` // default 2000
+}
+
+func (c PollingConfig) health() time.Duration {
+	if c.HealthMs > 0 {
+		return time.Duration(c.HealthMs) * time.Millisecond
+	}
+	return 5 * time.Second
+}
+
+func (c PollingConfig) scrape() time.Duration {
+	if c.ScrapeMs > 0 {
+		return time.Duration(c.ScrapeMs) * time.Millisecond
+	}
+	return 2 * time.Second
 }
 
 // TimeoutConfig tunes the deadlines that catch a dead or wedged backend without
@@ -88,6 +135,15 @@ type BackendConfig struct {
 	VRAMTotalMB   int64    `yaml:"vram_total_mb"`  // optional: total GPU VRAM in MB, enables VRAM guard for Ollama
 	MaxConcurrent int      `yaml:"max_concurrent"` // optional: hard concurrency cap for this backend; 0 = auto-compute from VRAM
 	APIKey        string   `yaml:"api_key"`        // optional: credential sent to this backend; overrides backend_api_key; "" = inherit global
+
+	// KVEventsEndpoint is where this backend publishes KV cache events, e.g.
+	// tcp://10.0.0.5:5557. Default: the backend's host on kv_events.port.
+	KVEventsEndpoint string `yaml:"kv_events_endpoint"`
+
+	// Role splits prefill from decode (vLLM disaggregated serving):
+	// "prefill" backends only compute prompts' KV cache, "decode" backends
+	// generate from KV cache transferred to them, "" serves whole requests.
+	Role string `yaml:"role"`
 }
 
 // queueLimits returns the per-priority limits, applying sensible defaults for any

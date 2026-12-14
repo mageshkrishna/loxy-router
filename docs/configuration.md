@@ -51,6 +51,13 @@ timeouts:
 No config file? Point it at backends with an env var:
 `SCHEDULER_BACKENDS=http://host1:11434,http://host2:11434 ./loxy-router`
 
+## Kubernetes (endpoint picker + discovery)
+
+`endpoint_picker:` lets a Gateway API inference gateway ask LoxyRouter which pod
+should serve each request (gRPC on 9002). `discovery:` finds model-server pods by
+resolving a headless Service. Both are off unless set. Full guide and manifest:
+[kubernetes.md](kubernetes.md).
+
 ## Request headers
 
 | Header | Effect |
