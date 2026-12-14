@@ -91,7 +91,7 @@ class Fleet:
         self.log = log
         for gpu in (0, 1):
             if not wait_http(f"http://127.0.0.1:{8000 + gpu}/health"):
-                tail = sh(f"tail -40 /tmp/{log}{gpu}.log").stdout
+                tail = sh(f"grep -iE 'error|exception|nixl|ucx|not found|no module' /tmp/{log}{gpu}.log | grep -v '^ *File' | head -25").stdout
                 self.stop()
                 raise RuntimeError(f"vLLM on GPU{gpu} did not start:\n{tail}")
 
@@ -136,12 +136,12 @@ class Router:
         self.p.wait(30)
 
 
-def backends(extra=""):
+def backends(extra="", models=NAME):
     return "".join(
         f"""  - name: gpu{g}
     url: http://127.0.0.1:{8000 + g}
     type: vllm
-    models: [{NAME}]
+    models: [{models}]
     max_concurrent: 16
     kv_events_endpoint: tcp://127.0.0.1:{5557 + g}
 {extra.format(g=g)}"""
@@ -224,7 +224,7 @@ polling: {{health_ms: 1000, scrape_ms: 250}}
 prefix_routing: {{disabled: true}}
 lora_routing: {{disabled: {str(mode == 'off').lower()}}}
 backends:
-{backends()}""")
+{backends(models=NAME + ", sql, fin")}""")
             res = workload("--model", "sql,fin", "--prefixes", "400", "--prefix-words", "120",
                            "--requests", "400", "--concurrency", "24", "--max-tokens", "64", "--seed", "9")
             res["mode"] = mode
@@ -286,7 +286,7 @@ def run(phases: str = "ABC"):
             out[p] = fn()
         except Exception as e:
             import traceback
-            out[p] = {"error": traceback.format_exc()[-3000:]}
+            out[p] = {"error": traceback.format_exc()[-6000:]}
         out[p + "_seconds"] = round(time.time() - s)
         print(p, json.dumps(out[p])[:2000], flush=True)
     out["seconds"] = round(time.time() - t0)

@@ -10,7 +10,11 @@ default and falls back to plain routing when the engine can't support it.
 | [Tenant fairness](#tenant-fairness) | send `X-Tenant`; optional `tenants:` weights | one shared FIFO per priority |
 | [Prefill/decode split](#prefilldecode-disaggregation) | backends with `role: prefill` / `role: decode` | serving whole requests |
 
-GPU results: [benchmarks](benchmarks.md#v03-routing-features-2-l4).
+GPU results (2× L4): [benchmarks](benchmarks.md#v03-routing-features-2-l4).
+In short: exact KV routing works on real vLLM but showed no gain over the hash
+with 2 GPUs. LoRA affinity cut median TTFT 4–5× but worsened the tail. The P/D
+split couldn't run on Modal (UCX sandbox limits) and is verified on the
+simulator only.
 
 ## Exact KV-cache routing
 

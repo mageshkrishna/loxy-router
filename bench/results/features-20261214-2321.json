@@ -1,0 +1,284 @@
+{
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "gpu": "2x L4",
+  "vllm": "0.35.0",
+  "A": {
+    "tokenize_probe": "{\"count\":1000,\"max_model_len\":8192,\"tokens\":[7141,13440,21619,9477,8287,13440,21619,9477,8287,13440,21619,9477,8287,13440,21619,9477,8287,13440,21619,9477,8287,13440,21619,9477,8287,13440,21619,9477,8",
+    "runs": [
+      {
+        "requests": 320,
+        "ok": 12,
+        "errors": 308,
+        "ttft_p50_ms": 1148.5,
+        "ttft_p95_ms": 1966.2,
+        "ttft_mean_ms": 1054.1,
+        "itl_p50_ms": 16.24,
+        "itl_p95_ms": 145.8,
+        "itl_p99_ms": 152.64,
+        "rps": 5.96,
+        "wall_s": 2.0,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "hash",
+        "prefix_hit_rate": 0.418,
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 12",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ]
+      },
+      {
+        "requests": 320,
+        "ok": 12,
+        "errors": 308,
+        "ttft_p50_ms": 1003.6,
+        "ttft_p95_ms": 1980.4,
+        "ttft_mean_ms": 1013.5,
+        "itl_p50_ms": 16.29,
+        "itl_p95_ms": 151.5,
+        "itl_p99_ms": 155.06,
+        "rps": 5.88,
+        "wall_s": 2.0,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "exact",
+        "prefix_hit_rate": 0.418,
+        "router": [
+          "scheduler_kv_index_blocks{backend=\"gpu1\"} 1021",
+          "scheduler_kv_index_blocks{backend=\"gpu0\"} 1006",
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 12",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ]
+      },
+      {
+        "requests": 320,
+        "ok": 12,
+        "errors": 308,
+        "ttft_p50_ms": 1015.1,
+        "ttft_p95_ms": 1979.7,
+        "ttft_mean_ms": 1048.9,
+        "itl_p50_ms": 16.07,
+        "itl_p95_ms": 150.65,
+        "itl_p99_ms": 159.16,
+        "rps": 5.93,
+        "wall_s": 2.0,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "hash",
+        "prefix_hit_rate": 0.418,
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 12",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ]
+      },
+      {
+        "requests": 320,
+        "ok": 12,
+        "errors": 308,
+        "ttft_p50_ms": 994.5,
+        "ttft_p95_ms": 1993.3,
+        "ttft_mean_ms": 1003.4,
+        "itl_p50_ms": 16.14,
+        "itl_p95_ms": 150.83,
+        "itl_p99_ms": 158.88,
+        "rps": 5.92,
+        "wall_s": 2.0,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "exact",
+        "prefix_hit_rate": 0.418,
+        "router": [
+          "scheduler_kv_index_blocks{backend=\"gpu1\"} 1021",
+          "scheduler_kv_index_blocks{backend=\"gpu0\"} 1006",
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 12",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ]
+      }
+    ]
+  },
+  "A_seconds": 180,
+  "B": {
+    "runs": [
+      {
+        "requests": 400,
+        "ok": 0,
+        "errors": 400,
+        "ttft_p50_ms": 0,
+        "ttft_p95_ms": 0,
+        "ttft_mean_ms": 0,
+        "itl_p50_ms": 0,
+        "itl_p95_ms": 0,
+        "itl_p99_ms": 0,
+        "rps": 0.0,
+        "wall_s": 0.5,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "off",
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ],
+        "placement": {
+          "gpu1/qwen": 16,
+          "gpu0/qwen": 32
+        }
+      },
+      {
+        "requests": 400,
+        "ok": 0,
+        "errors": 400,
+        "ttft_p50_ms": 0,
+        "ttft_p95_ms": 0,
+        "ttft_mean_ms": 0,
+        "itl_p50_ms": 0,
+        "itl_p95_ms": 0,
+        "itl_p99_ms": 0,
+        "rps": 0.0,
+        "wall_s": 0.5,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "on",
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ],
+        "placement": {}
+      },
+      {
+        "requests": 400,
+        "ok": 0,
+        "errors": 400,
+        "ttft_p50_ms": 0,
+        "ttft_p95_ms": 0,
+        "ttft_mean_ms": 0,
+        "itl_p50_ms": 0,
+        "itl_p95_ms": 0,
+        "itl_p99_ms": 0,
+        "rps": 0.0,
+        "wall_s": 0.4,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "off",
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ],
+        "placement": {}
+      },
+      {
+        "requests": 400,
+        "ok": 0,
+        "errors": 400,
+        "ttft_p50_ms": 0,
+        "ttft_p95_ms": 0,
+        "ttft_mean_ms": 0,
+        "itl_p50_ms": 0,
+        "itl_p95_ms": 0,
+        "itl_p99_ms": 0,
+        "rps": 0.0,
+        "wall_s": 0.5,
+        "first_errors": [
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable",
+          "HTTP Error 503: Service Unavailable"
+        ],
+        "mode": "on",
+        "router": [
+          "scheduler_route_decisions_total{reason=\"plugin\"} 0",
+          "scheduler_route_decisions_total{reason=\"affinity\"} 0",
+          "scheduler_route_decisions_total{reason=\"lora\"} 0",
+          "scheduler_route_decisions_total{reason=\"kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"score\"} 0",
+          "scheduler_route_decisions_total{reason=\"fallback\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_kvcache\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_prefix\"} 0",
+          "scheduler_route_decisions_total{reason=\"prefill_score\"} 0"
+        ],
+        "placement": {}
+      }
+    ]
+  },
+  "B_seconds": 228,
+  "C": {
+    "error": "Traceback (most recent call last):\n  File \"/root/features.py\", line 286, in run\n    out[p] = fn()\n             ^^^^\n  File \"/root/features.py\", line 251, in phase_c\n    fleet = Fleet(extra=nixl, env=env, log=\"pd\")\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/features.py\", line 96, in __init__\n    raise RuntimeError(f\"vLLM on GPU{gpu} did not start:\\n{tail}\")\nRuntimeError: vLLM on GPU0 did not start:\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/contextlib.py\", line 210, in __aenter__\n    return await anext(self.gen)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py\", line 60, in build_async_engine_client\n    async with build_async_engine_client_from_engine_args(\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/contextlib.py\", line 210, in __aenter__\n    return await anext(self.gen)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py\", line 94, in build_async_engine_client_from_engine_args\n    async_llm = AsyncLLM.from_vllm_config(\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py\", line 278, in from_vllm_config\n    return cls(\n           ^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py\", line 206, in __init__\n    self.engine_core = EngineCoreClient.make_async_mp_client(\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/tracing/otel.py\", line 175, in sync_wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/core_client.py\", line 184, in make_async_mp_client\n    return AsyncMPClient(\n           ^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/tracing/otel.py\", line 175, in sync_wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/core_client.py\", line 1205, in __init__\n    super().__init__(\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/core_client.py\", line 738, in __init__\n    with launch_core_engines(\n         ^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/contextlib.py\", line 144, in __exit__\n    next(self.gen)\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/utils.py\", line 1410, in launch_core_engines\n    wait_for_engine_startup(\n  File \"/usr/local/lib/python3.12/site-packages/vllm/v1/engine/utils.py\", line 1494, in wait_for_engine_startup\n    raise RuntimeError(\nRuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}\n\n"
+  },
+  "C_seconds": 906,
+  "seconds": 1320
+}
