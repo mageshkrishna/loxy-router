@@ -113,9 +113,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		p.metrics.IncRoute(reason)
+		loraDone := p.sched.loraBegin(backend, req.model)
 		resp, ferr := p.forward(r, backend, body)
 		if ferr != nil {
 			slot.Release()
+			loraDone()
 			// If the client disconnected, the forward fails with a cancelled
 			// context. Don't retry across every other backend for a request whose
 			// caller is already gone.
@@ -132,6 +134,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res := p.stream(w, resp)
 		latencyMs := time.Since(start).Milliseconds()
 		slot.Release()
+		loraDone()
 
 		// Per-token latency measures pure generation speed so a long answer doesn't
 		// make a backend look slow. Crucially it must EXCLUDE one-time costs — model

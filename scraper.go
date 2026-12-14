@@ -246,11 +246,11 @@ func (s *Scraper) scrapeVLLMMetrics(b *Backend, state *BackendState) error {
 		if strings.HasPrefix(line, "vllm:lora_requests_info") {
 			if ts, labels, ok := parsePromLabels(line); ok && ts >= loraTS {
 				loraTS = ts
+				// Running adapters are loaded on the GPU; waiting ones are
+				// queued for a free adapter slot (not loaded).
 				state.ActiveLoRAs = nil
-				for _, k := range []string{"running_lora_adapters", "waiting_lora_adapters"} {
-					for _, a := range splitTrim(labels[k], ",") {
-						state.ActiveLoRAs = append(state.ActiveLoRAs, normalizeModel(a))
-					}
+				for _, a := range splitTrim(labels["running_lora_adapters"], ",") {
+					state.ActiveLoRAs = append(state.ActiveLoRAs, normalizeModel(a))
 				}
 				state.MaxLoRAs, _ = strconv.Atoi(labels["max_lora"])
 			}

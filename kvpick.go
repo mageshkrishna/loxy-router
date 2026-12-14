@@ -1,6 +1,9 @@
 package main
 
-import "log/slog"
+import (
+	"log/slog"
+	"slices"
+)
 
 // kvPick routes on the exact KV-cache index. It returns decided=false when it
 // has no opinion (feature off, no reporting pods, tokenization failed, or the
@@ -66,4 +69,56 @@ func (s *Scheduler) loraName(req clientRequest, pods []*Backend) string {
 		}
 	}
 	return ""
+}
+
+// loraBegin tracks an adapter request on b if model is one of b's adapters.
+func (s *Scheduler) loraBegin(b *Backend, model string) func() {
+	if st, ok := s.store.Get(b.Name); ok && st.hasAdapter(model) {
+		return b.loraBegin(model)
+	}
+	return func() {}
+}
+
+// loraFilter narrows candidates for a LoRA adapter request, the way vLLM
+// batches: requests for an adapter already loaded on a pod join its batch for
+// almost nothing, while a pod whose adapter slots are all taken must drain a
+// batch and swap adapters first. Among pods within max_load_skew of the
+// least-loaded it keeps the best tier: adapter loaded, else a free adapter
+// slot, else everyone. Load still bounds it, so a hot adapter spreads once its
+// pods get busy. Returns the candidates unchanged for non-adapter models.
+func (s *Scheduler) loraFilter(model string, candidates []*Backend) (out []*Backend, narrowed bool) {
+	minLoad := int64(-1)
+	adapter := false
+	for _, c := range candidates {
+		if st, ok := s.store.Get(c.Name); ok && st.hasAdapter(model) {
+			adapter = true
+		}
+		if l := s.load(c); minLoad < 0 || l < minLoad {
+			minLoad = l
+		}
+	}
+	if !adapter {
+		return candidates, false
+	}
+	var loaded, free []*Backend
+	for _, c := range candidates {
+		st, ok := s.store.Get(c.Name)
+		if !ok || !st.hasAdapter(model) || s.load(c) > minLoad+s.prefix.maxLoadSkew() {
+			continue
+		}
+		have := c.loadedLoRAs(st.ActiveLoRAs)
+		switch {
+		case slices.Contains(have, model):
+			loaded = append(loaded, c)
+		case st.MaxLoRAs == 0 || len(have) < st.MaxLoRAs:
+			free = append(free, c)
+		}
+	}
+	if len(loaded) > 0 {
+		return loaded, len(loaded) < len(candidates)
+	}
+	if len(free) > 0 {
+		return free, len(free) < len(candidates)
+	}
+	return candidates, false
 }

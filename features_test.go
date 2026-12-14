@@ -307,8 +307,10 @@ func TestScrapeVLLMLoRA(t *testing.T) {
 	store := NewStateStore()
 	NewScraper(pool, store).scrape(pool.All()[0])
 	st, _ := store.Get("v")
-	if st.MaxLoRAs != 2 || len(st.ActiveLoRAs) != 2 || st.ActiveLoRAs[0] != normalizeModel("SQL") {
-		t.Fatalf("lora state %+v (newest sample should win)", st)
+	// Newest sample wins; only running adapters are loaded ("fin" is waiting
+	// for a slot).
+	if st.MaxLoRAs != 2 || len(st.ActiveLoRAs) != 1 || st.ActiveLoRAs[0] != normalizeModel("SQL") {
+		t.Fatalf("lora state %+v", st)
 	}
 	if len(st.LoRAAdapters) != 2 || len(st.LoadedModels) != 3 || st.LoadedModels[0] != normalizeModel("base") {
 		t.Fatalf("models %+v", st)
@@ -334,6 +336,43 @@ func TestLoRAAwareScoring(t *testing.T) {
 	// The base model pays nothing for adapters.
 	if s.score(mk("full"), "base") != s.score(mk("active"), "base") {
 		t.Fatal("base model score should ignore adapter state")
+	}
+}
+
+// The scrape lags; in-flight requests through this router count as loaded at
+// once, so a burst for two adapters splits across pods.
+func TestLoRALiveTracking(t *testing.T) {
+	store := NewStateStore()
+	sql, fin := normalizeModel("sql"), normalizeModel("fin")
+	st := BackendState{ModelStatus: ModelWarm, LoadedModels: []string{"base", sql, fin}, LoRAAdapters: []string{sql, fin}, MaxLoRAs: 1}
+	store.Set("a", st)
+	store.Set("b", st)
+	s := NewScheduler(nil, store, nil)
+	a, b := &Backend{Name: "a", Type: "vllm"}, &Backend{Name: "b", Type: "vllm"}
+	done := s.loraBegin(a, sql)
+	a.inflight.Add(1) // as Reserve would
+	if !(s.score(b, fin) > s.score(a, fin)) {
+		t.Fatal("fin should avoid the pod whose only slot sql is using")
+	}
+	// sql joins a's batch even with one more request there (within skew).
+	if got, _ := s.loraFilter(sql, []*Backend{a, b}); len(got) != 1 || got[0] != a {
+		t.Fatalf("sql candidates = %v, want [a]", got)
+	}
+	// fin can't use a (its one slot is taken by sql): b has a free slot.
+	if got, _ := s.loraFilter(fin, []*Backend{a, b}); len(got) != 1 || got[0] != b {
+		t.Fatalf("fin candidates = %v, want [b]", got)
+	}
+	// Base-model requests are not filtered.
+	if got, n := s.loraFilter("base", []*Backend{a, b}); n || len(got) != 2 {
+		t.Fatal("base model should keep all candidates")
+	}
+	done()
+	a.inflight.Add(-1)
+	if s.score(a, fin) != s.score(b, fin) {
+		t.Fatal("finished request should no longer hold the slot")
+	}
+	if done := s.loraBegin(a, "base"); done == nil {
+		t.Fatal("non-adapter models get a no-op")
 	}
 }
 

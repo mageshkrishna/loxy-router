@@ -115,6 +115,7 @@ const (
 	RouteAffinity = "affinity"
 	RoutePrefix   = "prefix"
 	RouteKVCache  = "kvcache" // exact: the pod's KV cache events show it holds the prefix
+	RouteLoRA     = "lora"    // scored among pods with the request's LoRA adapter loaded
 	RouteScore    = "score"
 	RouteFallback = "fallback" // gateway had to use a fallback endpoint (primary failed)
 )
@@ -211,6 +212,9 @@ func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (
 		return b, RouteAffinity, nil
 	}
 
+	// LoRA: keep to pods that have the adapter loaded (or a free slot for it).
+	candidates, loraNarrowed := s.loraFilter(model, candidates)
+
 	// Exact KV-cache routing: the pod whose cache events show it holds the
 	// longest prefix of this request. If every candidate reports events and
 	// none holds any of it, the hash below would only guess, so skip it.
@@ -231,6 +235,9 @@ func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (
 	}
 
 	b, err := s.pick(model, candidates)
+	if loraNarrowed {
+		return b, RouteLoRA, err
+	}
 	return b, RouteScore, err
 }
 
@@ -309,7 +316,7 @@ func (s *Scheduler) score(b *Backend, model string) float64 {
 	if s.isWarm(b, model) {
 		// Warm: pay (load+1) × reqMs — the +1 accounts for this new request —
 		// plus loading the LoRA adapter if it isn't active on this GPU.
-		expectedMs = float64(load+1)*reqMs + st.loraCostMs(model)
+		expectedMs = float64(load+1)*reqMs + st.loraCostMs(model, b.loadedLoRAs(st.ActiveLoRAs))
 	} else {
 		// Cold: pay the swap penalty up front, then queue behind existing load.
 		// The penalty scales with the target's VRAM usage: loading onto a fuller

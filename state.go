@@ -34,14 +34,14 @@ type BackendState struct {
 
 func (s BackendState) hasAdapter(model string) bool { return slices.Contains(s.LoRAAdapters, model) }
 
-// loraCostMs is the extra wait to serve adapter model here: 0 if it's already
-// active, the load time if a slot is free, a swap (wait for a slot, evict
-// another adapter) if all slots are busy.
-func (s BackendState) loraCostMs(model string) float64 {
-	if !s.hasAdapter(model) || slices.Contains(s.ActiveLoRAs, model) {
+// loraCostMs is the extra wait to serve adapter model on a backend whose
+// loaded adapters are `loaded`: 0 if it's loaded, the load time if a slot is
+// free, a swap (wait for a slot to drain, evict an adapter) if all are taken.
+func (s BackendState) loraCostMs(model string, loaded []string) float64 {
+	if !s.hasAdapter(model) || slices.Contains(loaded, model) {
 		return 0
 	}
-	if s.MaxLoRAs == 0 || len(s.ActiveLoRAs) < s.MaxLoRAs {
+	if s.MaxLoRAs == 0 || len(loaded) < s.MaxLoRAs {
 		return loraLoadMs
 	}
 	return loraSwapMs

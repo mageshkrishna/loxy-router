@@ -31,11 +31,14 @@ type Backend struct {
 	kvEventsEndpoint string // ZMQ endpoint of its KV cache events; "" = derive or none
 	Role             string // "prefill", "decode" or "" (both)
 
-	status         BackendStatus
-	inflight       atomic.Int64 // requests currently in flight through THIS replica
-	remoteInflight atomic.Int64 // requests other replicas have in flight (shared state only)
-	perTokenMs     atomic.Int64 // EWMA of per-token latency (ms/token) — size-independent speed
-	autoConcurrent atomic.Int64 // computed by scraper from free VRAM / kv-cache estimate
+	status   BackendStatus
+	inflight atomic.Int64 // requests currently in flight through THIS replica
+
+	loraMu         sync.Mutex
+	loraInflight   map[string]int // adapter -> requests in flight through this replica
+	remoteInflight atomic.Int64   // requests other replicas have in flight (shared state only)
+	perTokenMs     atomic.Int64   // EWMA of per-token latency (ms/token) — size-independent speed
+	autoConcurrent atomic.Int64   // computed by scraper from free VRAM / kv-cache estimate
 	mu             sync.RWMutex
 }
 
@@ -56,6 +59,40 @@ func (b *Backend) Inflight() int64 { return b.inflight.Load() }
 // RemoteInflight is what other replicas have in flight on this backend, as of
 // the last Redis sync. Always 0 with in-memory state.
 func (b *Backend) RemoteInflight() int64 { return b.remoteInflight.Load() }
+
+// loraBegin records that a request for adapter is now running here; call the
+// returned func when it ends. The scraped adapter list lags by a scrape
+// interval; this is current to the request, so a burst of requests for two
+// adapters splits across pods from the first decision instead of mixing.
+func (b *Backend) loraBegin(adapter string) func() {
+	b.loraMu.Lock()
+	if b.loraInflight == nil {
+		b.loraInflight = map[string]int{}
+	}
+	b.loraInflight[adapter]++
+	b.loraMu.Unlock()
+	return func() {
+		b.loraMu.Lock()
+		if b.loraInflight[adapter]--; b.loraInflight[adapter] <= 0 {
+			delete(b.loraInflight, adapter)
+		}
+		b.loraMu.Unlock()
+	}
+}
+
+// loadedLoRAs is the union of the adapters the engine reported running and
+// those this replica has requests in flight for.
+func (b *Backend) loadedLoRAs(scraped []string) []string {
+	b.loraMu.Lock()
+	defer b.loraMu.Unlock()
+	out := slices.Clone(scraped)
+	for a := range b.loraInflight {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
 
 // TotalInflight is the cluster-wide inflight estimate used for load scoring.
 func (b *Backend) TotalInflight() int64 { return b.Inflight() + b.RemoteInflight() }
