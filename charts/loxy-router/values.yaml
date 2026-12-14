@@ -40,6 +40,26 @@ router:
   polling:
     healthMs: 5000
     scrapeMs: 2000
+  # Exact KV-cache routing: subscribe to each vLLM pod's KV cache events and
+  # route to the pod that really holds a request's prefix. Start vLLM with
+  #   --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5557"}'
+  # and let the router reach that port (NetworkPolicy). Pods without events
+  # keep hash-based prefix routing.
+  kvEvents:
+    enabled: false
+    port: 5557
+    topic: ""
+    tokenizeTimeoutMs: 500
+  # LoRA: prefer pods with the request's adapter loaded (or a free slot).
+  loraRouting:
+    disabled: false
+  # Fair sharing of admission slots between tenants (proxy mode; in
+  # endpointPicker mode the gateway does admission).
+  tenants:
+    header: X-Tenant
+    defaultWeight: 1
+    weights: {}       # e.g. {team-a: 3, team-b: 1}
+    maxInflight: {}   # e.g. {batch-jobs: 8}
   # Static backends, in addition to discovered pods. Same fields as config.yaml.
   # In endpointPicker mode their url must use an IP address.
   backends: []

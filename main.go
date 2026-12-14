@@ -69,6 +69,7 @@ func main() {
 	gate.SetLimitFunc(pool.TotalConcurrency)
 	sched := NewScheduler(pool, store, conv)
 	sched.SetPrefixConfig(cfg.Prefix)
+	sched.noLoRA = cfg.LoRARouting.Disabled
 	metrics := NewMetrics()
 
 	// Exact KV-cache routing: follow each vLLM backend's cache events.

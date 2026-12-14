@@ -47,6 +47,11 @@ type Config struct {
 	// Tenants sets fair sharing of admission slots between tenants.
 	Tenants TenantConfig `yaml:"tenants"`
 
+	// LoRARouting tunes LoRA-adapter-aware routing (on by default).
+	LoRARouting struct {
+		Disabled bool `yaml:"disabled"`
+	} `yaml:"lora_routing"`
+
 	// KVEvents enables exact KV-cache routing from vLLM cache events.
 	KVEvents KVEventsConfig `yaml:"kv_events"`
 }

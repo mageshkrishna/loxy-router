@@ -46,6 +46,8 @@ type Scheduler struct {
 	prefix  PrefixConfig
 	cluster *Cluster // nil = single replica, in-memory state
 
+	noLoRA bool // LoRA adapter affinity off
+
 	kv  *KVIndex   // exact KV-cache index from engine events; nil = off
 	tok *Tokenizer // turns requests into token IDs for kv lookups
 }
@@ -213,7 +215,10 @@ func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (
 	}
 
 	// LoRA: keep to pods that have the adapter loaded (or a free slot for it).
-	candidates, loraNarrowed := s.loraFilter(model, candidates)
+	loraNarrowed := false
+	if !s.noLoRA {
+		candidates, loraNarrowed = s.loraFilter(model, candidates)
+	}
 
 	// Exact KV-cache routing: the pod whose cache events show it holds the
 	// longest prefix of this request. If every candidate reports events and
