@@ -276,6 +276,20 @@ func (s *Scheduler) pick(model string, candidates []*Backend) (*Backend, error) 
 	// Filter out backends near VRAM limit to avoid OOM crashes.
 	safe := s.applyVRAMGuard(candidates)
 	if len(safe) == 0 {
+		// vLLM's "memory" signal is KV-cache usage, which is normally near
+		// full under load: vLLM queues or preempts requests rather than
+		// running out of memory. So for vLLM the guard is a preference, not a
+		// wall: when every server is past it, route by score and let the
+		// engine queue. Ollama (real VRAM, real OOM) keeps the hard stop.
+		var engines []*Backend
+		for _, b := range candidates {
+			if b.Type == "vllm" {
+				engines = append(engines, b)
+			}
+		}
+		if len(engines) > 0 {
+			return s.bestScore(model, engines), nil
+		}
 		return nil, fmt.Errorf("%w: all backends near VRAM limit (≥%.0f%%)", ErrNoBackend, vramGuardThreshold*100)
 	}
 

@@ -629,3 +629,16 @@ func TestPDPrefillPoolNeverServesWhole(t *testing.T) {
 		t.Fatalf("prefill pod served %d whole requests", pd.prefillHits.Load())
 	}
 }
+
+func TestVLLMKVFullStillRoutes(t *testing.T) {
+	store := NewStateStore()
+	store.Set("v", BackendState{ModelStatus: ModelWarm, VRAMUsedPct: 0.97})
+	store.Set("o", BackendState{ModelStatus: ModelWarm, LoadedModels: []string{"m"}, VRAMUsedPct: 0.97})
+	s := NewScheduler(nil, store, nil)
+	if b, err := s.pick("m", []*Backend{{Name: "v", Type: "vllm"}}); err != nil || b.Name != "v" {
+		t.Fatalf("vLLM with a full KV cache should still get work (it queues): %v %v", b, err)
+	}
+	if _, err := s.pick("m", []*Backend{{Name: "o", Type: "ollama"}}); err == nil {
+		t.Fatal("Ollama past the VRAM guard must still be refused")
+	}
+}
