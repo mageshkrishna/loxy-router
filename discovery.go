@@ -18,11 +18,12 @@ type Discoverer struct {
 	static   []BackendConfig // backends from the config file, always kept
 	apiKey   string
 	pool     *BackendPool
-	resolver *net.Resolver
+	// lookup resolves the Service name; tests swap it for a fake.
+	lookup func(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 func NewDiscoverer(cfg DiscoveryConfig, static []BackendConfig, apiKey string, pool *BackendPool) *Discoverer {
-	return &Discoverer{cfg: cfg, static: static, apiKey: apiKey, pool: pool, resolver: net.DefaultResolver}
+	return &Discoverer{cfg: cfg, static: static, apiKey: apiKey, pool: pool, lookup: net.DefaultResolver.LookupIPAddr}
 }
 
 // Run re-resolves on every interval until ctx is done.
@@ -42,7 +43,7 @@ func (d *Discoverer) Run(ctx context.Context) {
 func (d *Discoverer) refresh(ctx context.Context) {
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	addrs, err := d.resolver.LookupIPAddr(lookupCtx, d.cfg.Service)
+	addrs, err := d.lookup(lookupCtx, d.cfg.Service)
 	if err != nil {
 		// Keep the current set: a DNS blip must not empty the pool.
 		slog.Warn("discovery lookup failed", "service", d.cfg.Service, "err", err.Error())
