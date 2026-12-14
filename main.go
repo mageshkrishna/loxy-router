@@ -125,7 +125,7 @@ func main() {
 	// from both doors feed the same load picture.
 	eppDone := make(chan struct{})
 	if cfg.EPP.Enabled {
-		picker := NewEndpointPicker(sched, metrics)
+		picker := NewEndpointPicker(sched, metrics, cfg.EPP.Fallbacks)
 		go func() {
 			defer close(eppDone)
 			if err := runEndpointPicker(ctx, cfg.EPP, picker, pool, cfg.shutdownTimeout()); err != nil {

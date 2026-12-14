@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -181,6 +184,49 @@ func TestClusterFailsOpenWhenRedisDown(t *testing.T) {
 	if b.Inflight() != 0 {
 		t.Fatal("release of a fallback reservation must free the local slot")
 	}
+}
+
+// Redis starting a moment after LoxyRouter (fresh install) must not be fatal.
+func TestClusterWaitsForRedisAtStartup(t *testing.T) {
+	mr := miniredis.NewMiniRedis()
+	addr := "127.0.0.1:" + freePort(t)
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		if err := mr.StartAddr(addr); err != nil {
+			t.Error(err)
+		}
+	}()
+	t.Cleanup(mr.Close)
+	pool := NewBackendPool(nil, "")
+	if _, err := NewCluster(context.Background(), StateConfig{
+		Backend: "redis", ReplicaID: "a", StartupWaitSecs: 10, Redis: RedisConfig{Addr: addr},
+	}, pool); err != nil {
+		t.Fatalf("should have waited for redis: %v", err)
+	}
+}
+
+func TestClusterGivesUpWhenRedisNeverComes(t *testing.T) {
+	addr := "127.0.0.1:" + freePort(t)
+	start := time.Now()
+	_, err := NewCluster(context.Background(), StateConfig{
+		Backend: "redis", StartupWaitSecs: 1, Redis: RedisConfig{Addr: addr},
+	}, NewBackendPool(nil, ""))
+	if err == nil {
+		t.Fatal("want an error when redis never comes up")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("startup wait not bounded")
+	}
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 }
 
 func TestNewClusterNeedsAddr(t *testing.T) {

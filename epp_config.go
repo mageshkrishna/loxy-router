@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // EPPConfig turns on endpoint-picker mode: a gRPC Envoy ext_proc server that
 // implements the Kubernetes Gateway API Inference Extension's endpoint picker
@@ -22,6 +25,12 @@ type EPPConfig struct {
 	// which is what gateways expect from an endpoint picker by default.
 	// Defaults to true; set false only when your gateway dials plaintext.
 	TLS *bool `yaml:"tls"`
+
+	// Fallbacks adds this many next-best endpoints after the chosen one
+	// ("a,b,c"), so a gateway that retries can skip a pod that died since the
+	// last health check. Default 0: agentgateway v1.8.1 rejects a list.
+	// Envoy-based gateways accept it; 2 is a good value there.
+	Fallbacks int `yaml:"fallbacks"`
 }
 
 const (
@@ -66,9 +75,18 @@ type DiscoveryConfig struct {
 	VRAMTotalMB   int64    `yaml:"vram_total_mb"`
 	MaxConcurrent int      `yaml:"max_concurrent"`
 
-	// IntervalSecs is how often to re-resolve. Default 10.
+	// IntervalSecs is how often to re-resolve in dns mode. Default 10.
 	IntervalSecs int `yaml:"interval_secs"`
+
+	// Mode is "dns" (default: re-resolve Service on an interval, no API
+	// access) or "kubernetes" (watch the Service's EndpointSlices: a pod that
+	// starts terminating is dropped within milliseconds, as the gateway does;
+	// needs RBAC to get/list/watch endpointslices). In kubernetes mode Service
+	// may be a short name (this pod's namespace) or name.namespace[.svc...].
+	Mode string `yaml:"mode"`
 }
+
+func (c DiscoveryConfig) kubernetesMode() bool { return strings.EqualFold(c.Mode, "kubernetes") }
 
 func (c DiscoveryConfig) enabled() bool { return c.Service != "" }
 

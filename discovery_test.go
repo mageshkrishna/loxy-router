@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -128,5 +132,83 @@ func TestApplyEnvOverridesConfig(t *testing.T) {
 	if !cfg.State.shared() || cfg.State.Redis.Addr != "redis:6379" || cfg.State.Redis.DB != 2 ||
 		!cfg.State.Redis.TLS || !cfg.EPP.Enabled || cfg.Discovery.Service != "pods.svc" {
 		t.Fatalf("env not applied: %+v", cfg)
+	}
+}
+
+// fakeKubeAPI serves an EndpointSlice list, then a watch stream fed from events.
+func fakeKubeAPI(t *testing.T, list string, events chan string) *kubeAPI {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("labelSelector"); got != "kubernetes.io/service-name=pods" {
+			t.Errorf("labelSelector = %q", got)
+		}
+		if !strings.HasPrefix(r.URL.Path, "/apis/discovery.k8s.io/v1/namespaces/llm/endpointslices") {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		if r.URL.Query().Get("watch") != "true" {
+			io.WriteString(w, list)
+			return
+		}
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case ev := <-events:
+				io.WriteString(w, ev+"\n")
+				w.(http.Flusher).Flush()
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &kubeAPI{base: srv.URL, namespace: "llm", client: srv.Client(), token: func() string { return "" }}
+}
+
+// A pod that starts terminating (ready=false) leaves the pool as soon as the
+// watch event arrives; a new ready pod joins the same way.
+func TestEndpointSliceWatch(t *testing.T) {
+	list := `{"metadata":{"resourceVersion":"7"},"items":[{"metadata":{"name":"s1"},"endpoints":[
+		{"addresses":["10.0.0.1"],"conditions":{"ready":true}},
+		{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`
+	events := make(chan string, 4)
+	pool := NewBackendPool(nil, "")
+	d := NewDiscoverer(DiscoveryConfig{Service: "pods", Mode: "kubernetes", Ports: []int{8000}}, nil, "", pool)
+	d.kube = fakeKubeAPI(t, list, events)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+
+	eventually(t, "initial list", func() bool { return len(pool.All()) == 2 })
+
+	events <- `{"type":"MODIFIED","object":{"metadata":{"name":"s1"},"endpoints":[
+		{"addresses":["10.0.0.1"],"conditions":{"ready":true}},
+		{"addresses":["10.0.0.2"],"conditions":{"ready":false}}]}}`
+	eventually(t, "terminating pod removed", func() bool {
+		n := names(pool)
+		return len(n) == 1 && n[0] == "10.0.0.1:8000"
+	})
+
+	events <- `{"type":"ADDED","object":{"metadata":{"name":"s2"},"endpoints":[
+		{"addresses":["10.0.0.3"]}]}}`
+	eventually(t, "new pod added (no ready condition = ready)", func() bool { return len(pool.All()) == 2 })
+
+	events <- `{"type":"DELETED","object":{"metadata":{"name":"s1"}}}`
+	eventually(t, "deleted slice removed", func() bool {
+		n := names(pool)
+		return len(n) == 1 && n[0] == "10.0.0.3:8000"
+	})
+}
+
+func TestServiceRef(t *testing.T) {
+	cases := map[string][2]string{
+		"pods":                       {"pods", "own"},
+		"pods.llm":                   {"pods", "llm"},
+		"pods.llm.svc.cluster.local": {"pods", "llm"},
+	}
+	for in, want := range cases {
+		if n, ns := serviceRef(in, "own"); n != want[0] || ns != want[1] {
+			t.Errorf("serviceRef(%q) = %s/%s, want %s/%s", in, ns, n, want[1], want[0])
+		}
 	}
 }

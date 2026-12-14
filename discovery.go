@@ -14,20 +14,35 @@ import (
 // that scale up, restart or move are picked up within one interval without
 // LoxyRouter needing Kubernetes API access.
 type Discoverer struct {
-	cfg      DiscoveryConfig
-	static   []BackendConfig // backends from the config file, always kept
-	apiKey   string
-	pool     *BackendPool
+	cfg    DiscoveryConfig
+	static []BackendConfig // backends from the config file, always kept
+	apiKey string
+	pool   *BackendPool
 	// lookup resolves the Service name; tests swap it for a fake.
 	lookup func(ctx context.Context, host string) ([]net.IPAddr, error)
+	// kube is the API client for kubernetes mode; nil = in-cluster config.
+	kube *kubeAPI
 }
 
 func NewDiscoverer(cfg DiscoveryConfig, static []BackendConfig, apiKey string, pool *BackendPool) *Discoverer {
 	return &Discoverer{cfg: cfg, static: static, apiKey: apiKey, pool: pool, lookup: net.DefaultResolver.LookupIPAddr}
 }
 
-// Run re-resolves on every interval until ctx is done.
+// Run keeps the pool in step until ctx is done: by watching EndpointSlices
+// (mode kubernetes: changes arrive within milliseconds) or by re-resolving
+// DNS on every interval (mode dns, the default: no API access needed).
 func (d *Discoverer) Run(ctx context.Context) {
+	if d.cfg.kubernetesMode() {
+		err := d.watchSlices(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		slog.Error("endpointslice discovery unavailable, falling back to DNS", "err", err.Error())
+	}
+	d.pollDNS(ctx)
+}
+
+func (d *Discoverer) pollDNS(ctx context.Context) {
 	t := time.NewTicker(d.cfg.interval())
 	defer t.Stop()
 	for {
@@ -54,7 +69,15 @@ func (d *Discoverer) refresh(ctx context.Context) {
 	for _, a := range addrs {
 		ips = append(ips, a.IP.String())
 	}
+	d.apply(ips)
+}
+
+// apply makes the pool hold the static backends plus one backend per
+// discovered IP and port.
+func (d *Discoverer) apply(ips []string) {
+	ips = slices.Clone(ips)
 	slices.Sort(ips)
+	ips = slices.Compact(ips)
 
 	cfgs := slices.Clone(d.static)
 	for _, ip := range ips {

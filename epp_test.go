@@ -20,6 +20,7 @@ import (
 // eppHarness runs the endpoint picker on an in-memory gRPC connection and
 // talks to it the way Envoy does.
 type eppHarness struct {
+	picker  *EndpointPicker
 	pool    *BackendPool
 	store   *StateStore
 	sched   *Scheduler
@@ -47,7 +48,8 @@ func newEPPHarness(t *testing.T, n, maxConcurrent int) *eppHarness {
 
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	extprocv3.RegisterExternalProcessorServer(srv, NewEndpointPicker(sched, metrics))
+	picker := NewEndpointPicker(sched, metrics, 0)
+	extprocv3.RegisterExternalProcessorServer(srv, picker)
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
 
@@ -58,7 +60,7 @@ func newEPPHarness(t *testing.T, n, maxConcurrent int) *eppHarness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	return &eppHarness{pool: pool, store: store, sched: sched, metrics: metrics,
+	return &eppHarness{picker: picker, pool: pool, store: store, sched: sched, metrics: metrics,
 		client: extprocv3.NewExternalProcessorClient(conn)}
 }
 
@@ -128,9 +130,15 @@ func recv(t *testing.T, s extprocv3.ExternalProcessor_ProcessClient) *extprocv3.
 	return r
 }
 
-// destination checks that a headers response names one endpoint in BOTH the
-// header and the envoy.lb metadata, with the same value, and returns it.
+// destination checks that a headers response names the endpoints in BOTH the
+// header and the envoy.lb metadata, with the same value, and returns the
+// primary (first) one.
 func destination(t *testing.T, r *extprocv3.ProcessingResponse) string {
+	t.Helper()
+	return strings.Split(destinationList(t, r), ",")[0]
+}
+
+func destinationList(t *testing.T, r *extprocv3.ProcessingResponse) string {
 	t.Helper()
 	hr := r.GetRequestHeaders()
 	if hr == nil {
@@ -373,5 +381,86 @@ func TestSubsetHintParsing(t *testing.T) {
 	}
 	if _, ok := subsetHint(nil); ok {
 		t.Fatal("no metadata must mean no subset")
+	}
+}
+
+func servedMD(ep string) *corev3.Metadata {
+	return &corev3.Metadata{FilterMetadata: map[string]*structpb.Struct{
+		eppDestinationNamespace: {Fields: map[string]*structpb.Value{eppServedKey: structpb.NewStringValue(ep)}},
+	}}
+}
+
+// The destination is a list: the primary, then the next-best pods, so a
+// gateway can retry past a pod that died since the last health check.
+func TestEPPReturnsFallbackEndpoints(t *testing.T) {
+	h := newEPPHarness(t, 4, 0)
+	h.picker.fallbacks = 2
+	s := h.open(t)
+	send(t, s, reqHeaders(false, nil))
+	send(t, s, reqBody([]byte(chatBody("agent", "q")), true))
+	list := strings.Split(destinationList(t, recv(t, s)), ",")
+	if len(list) != 3 {
+		t.Fatalf("destination list %v: want primary + 2 fallbacks", list)
+	}
+	seen := map[string]bool{}
+	for _, ep := range list {
+		if seen[ep] {
+			t.Fatalf("duplicate endpoint in %v", list)
+		}
+		seen[ep] = true
+	}
+	// Only the primary holds a slot.
+	if n := h.totalInflight(); n != 1 {
+		t.Fatalf("inflight = %d, want 1", n)
+	}
+}
+
+// When the gateway reports a fallback served the request, the failed primary
+// is marked down at once and the slot moves to the pod actually serving.
+// Default: exactly one endpoint, which every gateway can parse.
+func TestEPPSingleEndpointByDefault(t *testing.T) {
+	h := newEPPHarness(t, 4, 0)
+	s := h.open(t)
+	send(t, s, reqHeaders(false, nil))
+	send(t, s, reqBody([]byte(chatBody("agent", "q")), true))
+	if l := destinationList(t, recv(t, s)); strings.Contains(l, ",") {
+		t.Fatalf("default destination must be a single endpoint, got %q", l)
+	}
+}
+
+func TestEPPFallbackMarksPrimaryDown(t *testing.T) {
+	h := newEPPHarness(t, 3, 0)
+	h.picker.fallbacks = 2
+	s := h.open(t)
+	send(t, s, reqHeaders(false, nil))
+	send(t, s, reqBody([]byte(chatBody("agent", "q")), true))
+	list := strings.Split(destinationList(t, recv(t, s)), ",")
+	readBodyEcho(t, s)
+	primary, fallback := list[0], list[1]
+
+	send(t, s, &extprocv3.ProcessingRequest{
+		Request: &extprocv3.ProcessingRequest_ResponseHeaders{ResponseHeaders: &extprocv3.HttpHeaders{
+			Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{{Key: ":status", RawValue: []byte("200")}}},
+		}},
+		MetadataContext: servedMD(fallback),
+	})
+	recv(t, s)
+	for _, b := range h.pool.All() {
+		switch b.Endpoint() {
+		case primary:
+			if b.Status() != StatusDown || b.Inflight() != 0 {
+				t.Fatalf("failed primary: status %s inflight %d, want down/0", b.Status(), b.Inflight())
+			}
+		case fallback:
+			if b.Inflight() != 1 {
+				t.Fatalf("serving fallback inflight %d, want 1", b.Inflight())
+			}
+		}
+	}
+	send(t, s, respBody(nil, true))
+	recv(t, s)
+	eventually(t, "slot release", func() bool { return h.totalInflight() == 0 })
+	if got := h.metrics.routeSnapshot()[RouteFallback]; got != 1 {
+		t.Fatalf("fallback route metric = %d, want 1", got)
 	}
 }

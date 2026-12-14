@@ -179,7 +179,7 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 		b.WriteString("# HELP scheduler_route_decisions_total Requests placed, by the rule that chose the backend (plugin, affinity, prefix, score)\n")
 		b.WriteString("# TYPE scheduler_route_decisions_total counter\n")
 		routes := metrics.routeSnapshot()
-		for _, reason := range []string{RoutePlugin, RouteAffinity, RoutePrefix, RouteScore} {
+		for _, reason := range []string{RoutePlugin, RouteAffinity, RoutePrefix, RouteScore, RouteFallback} {
 			fmt.Fprintf(&b, "scheduler_route_decisions_total{reason=%q} %d\n", reason, routes[reason])
 		}
 

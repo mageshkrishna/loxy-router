@@ -10,10 +10,11 @@
 {{- $_ := set $cfg "backends" .Values.router.backends }}
 {{- end }}
 {{- if eq (include "loxy.epp" .) "true" }}
-{{- $_ := set $cfg "endpoint_picker" (dict "enabled" true "grpc_port" .Values.endpointPicker.grpcPort "health_port" .Values.endpointPicker.healthPort "tls" .Values.endpointPicker.tls) }}
+{{- $_ := set $cfg "endpoint_picker" (dict "enabled" true "grpc_port" .Values.endpointPicker.grpcPort "health_port" .Values.endpointPicker.healthPort "tls" .Values.endpointPicker.tls "fallbacks" .Values.endpointPicker.fallbacks) }}
 {{- end }}
 {{- if .Values.discovery.enabled }}
 {{- $_ := set $cfg "discovery" (dict
+  "mode" .Values.discovery.mode
   "service" (include "loxy.discoveryService" .)
   "ports" .Values.discovery.ports
   "type" .Values.discovery.type

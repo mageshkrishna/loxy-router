@@ -12,12 +12,12 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      {{- include "loxy.selectorLabels" . | nindent 6 }}
+      {{- include "loxy.baseSelectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: redis
   template:
     metadata:
       labels:
-        {{- include "loxy.selectorLabels" . | nindent 8 }}
+        {{- include "loxy.baseSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: redis
     spec:
       containers:
@@ -58,7 +58,7 @@ metadata:
     app.kubernetes.io/component: redis
 spec:
   selector:
-    {{- include "loxy.selectorLabels" . | nindent 4 }}
+    {{- include "loxy.baseSelectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: redis
   ports:
     - name: redis

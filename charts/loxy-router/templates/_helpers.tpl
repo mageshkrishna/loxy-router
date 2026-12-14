@@ -17,14 +17,22 @@
 
 {{- define "loxy.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
-{{ include "loxy.selectorLabels" . }}
+{{ include "loxy.baseSelectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "loxy.selectorLabels" -}}
+{{/* Labels shared by every pod of the release. Never select on these alone. */}}
+{{- define "loxy.baseSelectorLabels" -}}
 app.kubernetes.io/name: {{ include "loxy.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/* Router pods only: the component label keeps the bundled Redis pod out of
+the router Service, PDB, spread constraints and ServiceMonitor. */}}
+{{- define "loxy.selectorLabels" -}}
+{{ include "loxy.baseSelectorLabels" . }}
+app.kubernetes.io/component: router
 {{- end }}
 
 {{- define "loxy.epp" -}}
@@ -74,10 +82,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (eq .Values.state.backend "redis") (not (include "loxy.redisAddr" .)) }}
 {{- fail "state.backend=redis needs state.redis.addr or redis.deploy=true" }}
 {{- end }}
+{{- if not (has .Values.discovery.mode (list "kubernetes" "dns")) }}
+{{- fail "discovery.mode must be kubernetes or dns" }}
+{{- end }}
 {{- if and .Values.discovery.enabled (not .Values.discovery.ports) }}
 {{- fail "discovery.ports must list at least one port" }}
 {{- end }}
 {{- if and (not .Values.discovery.enabled) (not .Values.router.backends) }}
 {{- fail "Nothing to route to: enable discovery or list router.backends" }}
 {{- end }}
+{{- end }}
+
+{{- define "loxy.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- default (include "loxy.fullname" .) .Values.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
 {{- end }}

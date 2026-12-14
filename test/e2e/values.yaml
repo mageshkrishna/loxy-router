@@ -1,0 +1,16 @@
+# Helm values for the kind end-to-end test: local image, simulator pods.
+image:
+  repository: loxy-router
+  tag: e2e
+  pullPolicy: Never
+discovery:
+  podSelector:
+    app: vllm-sim
+  ports: [8000]
+  intervalSecs: 3
+httpRoute:
+  create: true
+  gateway:
+    name: inference-gateway
+inferencePool:
+  name: vllm-sim

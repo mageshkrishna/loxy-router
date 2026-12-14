@@ -46,6 +46,10 @@ type StateConfig struct {
 	// is always exact; this only affects how fresh the load estimate is.
 	SyncIntervalMs int `yaml:"sync_interval_ms"`
 
+	// StartupWaitSecs is how long to wait for Redis at startup before giving
+	// up. Default 30.
+	StartupWaitSecs int `yaml:"startup_wait_secs"`
+
 	// ReplicaID names this replica in Redis. Default: the hostname, which is
 	// the pod name on Kubernetes.
 	ReplicaID string `yaml:"replica_id"`
@@ -61,6 +65,13 @@ type RedisConfig struct {
 }
 
 func (c StateConfig) shared() bool { return strings.EqualFold(c.Backend, "redis") }
+
+func (c StateConfig) startupWait() time.Duration {
+	if c.StartupWaitSecs > 0 {
+		return time.Duration(c.StartupWaitSecs) * time.Second
+	}
+	return 30 * time.Second
+}
 
 func (c StateConfig) syncInterval() time.Duration {
 	if c.SyncIntervalMs > 0 {
@@ -157,10 +168,8 @@ func NewCluster(ctx context.Context, cfg StateConfig, pool *BackendPool) (*Clust
 		pool:    pool,
 		sync:    cfg.syncInterval(),
 	}
-	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := c.rdb.Ping(pingCtx).Err(); err != nil {
-		return nil, fmt.Errorf("redis %s: %w", cfg.Redis.Addr, err)
+	if err := c.waitForRedis(ctx, cfg.Redis.Addr, cfg.startupWait()); err != nil {
+		return nil, err
 	}
 	if err := c.heartbeat(ctx); err != nil {
 		return nil, fmt.Errorf("redis heartbeat: %w", err)
@@ -168,6 +177,28 @@ func NewCluster(ctx context.Context, cfg StateConfig, pool *BackendPool) (*Clust
 	c.clearOwnCounts(ctx) // a reused replica id must not inherit old slots
 	slog.Info("shared state: redis", "addr", cfg.Redis.Addr, "replica", replica, "prefix", prefix)
 	return c, nil
+}
+
+// waitForRedis pings with backoff for up to wait. On a fresh install Redis and
+// LoxyRouter start together; without this, LoxyRouter would exit and
+// crash-loop until Redis is up.
+func (c *Cluster) waitForRedis(ctx context.Context, addr string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	backoff := 250 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := c.rdb.Ping(pingCtx).Err()
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().Add(backoff).After(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("redis %s unreachable after %s: %w", addr, wait, err)
+		}
+		slog.Info("waiting for redis", "addr", addr, "attempt", attempt, "err", err.Error())
+		sleepCtx(ctx, backoff)
+		backoff = min(backoff*2, 4*time.Second)
+	}
 }
 
 func (c *Cluster) replicasKey() string               { return c.prefix + ":replicas" }

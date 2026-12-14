@@ -36,6 +36,7 @@ import (
 // metadata, with the same value; the gateway forwards the request there.
 const (
 	eppDestinationKey       = "x-gateway-destination-endpoint"
+	eppServedKey            = "x-gateway-destination-endpoint-served"
 	eppDestinationNamespace = "envoy.lb"
 	eppSubsetNamespace      = "envoy.lb.subset_hint"
 	eppSubsetKey            = "x-gateway-destination-endpoint-subset"
@@ -63,18 +64,26 @@ type EndpointPicker struct {
 	extprocv3.UnimplementedExternalProcessorServer
 	sched   *Scheduler
 	metrics *Metrics
+
+	// fallbacks is how many next-best endpoints follow the primary in the
+	// destination list ("a,b,c"). If the primary is unreachable, a gateway
+	// with retries walks on to them. Off by default: not every gateway parses
+	// a list (agentgateway v1.8.1 rejects it). See EPPConfig.Fallbacks.
+	fallbacks int
 }
 
-func NewEndpointPicker(sched *Scheduler, metrics *Metrics) *EndpointPicker {
-	return &EndpointPicker{sched: sched, metrics: metrics}
+func NewEndpointPicker(sched *Scheduler, metrics *Metrics, fallbacks int) *EndpointPicker {
+	return &EndpointPicker{sched: sched, metrics: metrics, fallbacks: max(fallbacks, 0)}
 }
 
 // eppRequest is one picked request, tracked until its stream ends.
 type eppRequest struct {
-	req     clientRequest
-	slot    *Reservation
-	backend *Backend
-	reason  string
+	req       clientRequest
+	slot      *Reservation
+	backend   *Backend
+	endpoints string // "primary,fallback,..." as sent to the gateway
+	fellBack  bool   // the gateway reported a fallback endpoint served it
+	reason    string
 	start   time.Time
 	status  int // upstream HTTP status, from the response headers; 0 if unseen
 }
@@ -165,6 +174,7 @@ func (e *EndpointPicker) Process(srv extprocv3.ExternalProcessor_ProcessServer) 
 			if picked != nil {
 				hm := headerMap(v.ResponseHeaders.GetHeaders())
 				picked.status, _ = strconv.Atoi(hm[":status"])
+				e.noteServed(picked, servedEndpoint(in.GetMetadataContext()))
 			}
 			resp := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ResponseHeaders{
@@ -242,8 +252,58 @@ func (e *EndpointPicker) pick(headers map[string]string, body []byte, subset []s
 			continue
 		}
 		e.metrics.IncRoute(reason)
-		return &eppRequest{req: req, slot: slot, backend: b, reason: reason, start: time.Now()}, nil
+		endpoints := []string{b.Endpoint()}
+		for len(endpoints) <= e.fallbacks {
+			fb, _, err := e.sched.PickWithReason(req, exclude)
+			if err != nil {
+				break
+			}
+			exclude[fb.Name] = true
+			if ep := fb.Endpoint(); ep != "" {
+				endpoints = append(endpoints, ep)
+			}
+		}
+		return &eppRequest{req: req, slot: slot, backend: b, reason: reason,
+			endpoints: strings.Join(endpoints, ","), start: time.Now()}, nil
 	}
+}
+
+// noteServed handles the gateway's report of which endpoint actually served
+// the request. If it is not the one we picked, the primary failed (most often
+// a pod that just died): mark it down at once so no more traffic goes there
+// before the next health check, and move the slot to the pod really serving.
+func (e *EndpointPicker) noteServed(p *eppRequest, served string) {
+	if served == "" || served == p.backend.Endpoint() {
+		return
+	}
+	var actual *Backend
+	for _, b := range e.sched.pool.All() {
+		if b.Endpoint() == served {
+			actual = b
+			break
+		}
+	}
+	slog.Warn("epp: primary endpoint failed, gateway used a fallback",
+		"primary", p.backend.Name, "served", served)
+	p.backend.setStatus(StatusDown) // passive health check; the health loop re-tests it
+	e.metrics.IncRoute(RouteFallback)
+	p.fellBack = true
+	if actual == nil {
+		return
+	}
+	p.slot.Release()
+	slot, ok := e.sched.Reserve(actual)
+	if !ok {
+		// Already serving regardless of its cap: count it so load stays honest.
+		actual.incInflight()
+		slot = &Reservation{Backend: actual}
+	}
+	p.slot, p.backend = slot, actual
+}
+
+// servedEndpoint reads envoy.lb / x-gateway-destination-endpoint-served.
+func servedEndpoint(md *corev3.Metadata) string {
+	return md.GetFilterMetadata()[eppDestinationNamespace].GetFields()[eppServedKey].GetStringValue()
 }
 
 // finish releases the backend slot and records the outcome.
@@ -259,6 +319,7 @@ func (e *EndpointPicker) finish(p *eppRequest) {
 		"model", p.req.model,
 		"backend", p.backend.Name,
 		"route", p.reason,
+		"fell_back", p.fellBack,
 		"priority", p.req.priority.String(),
 		"conversation_id", p.req.conversationID,
 		"status", p.status,
@@ -268,7 +329,7 @@ func (e *EndpointPicker) finish(p *eppRequest) {
 
 // headersResponse tells the gateway where to send the request.
 func headersResponse(p *eppRequest) *extprocv3.ProcessingResponse {
-	ep := p.backend.Endpoint()
+	ep := p.endpoints
 	set := func(k, v string) *corev3.HeaderValueOption {
 		return &corev3.HeaderValueOption{Header: &corev3.HeaderValue{Key: k, RawValue: []byte(v)}}
 	}

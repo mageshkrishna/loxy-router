@@ -97,10 +97,12 @@ backends:
 #   grpc_port: 9002     # InferencePool endpointPickerRef.port
 #   health_port: 9003   # plaintext gRPC health: services "liveness", "readiness"
 #   tls: true           # self-signed; gateways expect TLS by default
+#   fallbacks: 0        # extra next-best endpoints; 0 for agentgateway (rejects lists)
 
 # Find model-server pods by resolving a (headless) Service instead of listing
 # them under backends. Each pod becomes a backend named "ip:port".
 # discovery:
+#   mode: dns           # or kubernetes: watch EndpointSlices (instant; needs RBAC)
 #   service: vllm-qwen-pods.default.svc.cluster.local
 #   port: 8000
 #   type: vllm

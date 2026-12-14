@@ -51,6 +51,10 @@ endpointPicker:
   grpcPort: 9002
   healthPort: 9003
   tls: true          # gateways dial the picker over TLS by default
+  # Next-best endpoints sent after the chosen one so a retrying gateway can skip
+  # a pod that just died. 0 for agentgateway (v1.8.1 rejects a list); 2 for
+  # Envoy-based gateways.
+  fallbacks: 0
 
 # ── Finding model-server pods ────────────────────────────────────────────────
 discovery:
@@ -64,6 +68,12 @@ discovery:
   models: []         # served model names; empty = any model
   vramTotalMb: 0
   maxConcurrent: 0   # per-pod hard cap; 0 = computed from the KV cache
+  # kubernetes: watch the Service's EndpointSlices. A pod that starts
+  #   terminating is dropped within milliseconds, the same moment the gateway
+  #   drops it (the chart creates the RBAC it needs).
+  # dns: re-resolve the headless Service every intervalSecs; no API access,
+  #   but for up to one interval it may pick a pod the gateway already dropped.
+  mode: kubernetes
   intervalSecs: 5
   # Create a headless Service over podSelector to resolve pod IPs from.
   createHeadlessService: true
@@ -130,6 +140,11 @@ podDisruptionBudget:
 
 # Spread replicas across nodes.
 topologySpread: true
+
+serviceAccount:
+  create: true
+  name: ""           # default: <release fullname>
+  annotations: {}
 
 # ── Pod ─────────────────────────────────────────────────────────────────────
 service:

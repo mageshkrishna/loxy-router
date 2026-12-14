@@ -48,11 +48,26 @@ model server's access log shows why each request landed there.
 
 ### Finding pods
 
-LoxyRouter doesn't watch the Kubernetes API. Give it a **headless Service**
-with the same selector as your InferencePool; it resolves the name every few
-seconds and every pod IP becomes a backend (`ip:port`). Pods that scale up,
-restart or move join within one interval. It then scrapes each pod's vLLM
-`/metrics` as usual.
+Give LoxyRouter a Service with the same selector as your InferencePool. Two modes:
+
+| `discovery.mode` | How | Trade-off |
+|---|---|---|
+| `kubernetes` (Helm default) | Watches the Service's EndpointSlices through the API | A terminating pod is dropped within milliseconds, the same moment the gateway drops it. Needs RBAC to read endpointslices (the chart creates it). |
+| `dns` (binary default) | Re-resolves a headless Service every `interval_secs` | No API access, but for up to one interval it can pick a pod the gateway already dropped. On kind this cost 1–12 failed requests per pod kill; the watch cost 0. |
+
+Every ready pod IP × port becomes a backend (`ip:port`), and LoxyRouter scrapes
+each pod's vLLM `/metrics` as usual.
+
+**Tip for model pods:** add a short `preStop` sleep (e.g.
+`lifecycle: {preStop: {sleep: {seconds: 8}}}`) so a pod keeps serving its
+in-flight requests while it is being removed from the endpoints.
+
+### Tested with
+
+agentgateway v1.8.1 on kind, Gateway API v1.7.0, Inference Extension v1.6.2,
+`llm-d-inference-sim` pods. See [`test/e2e`](../test/e2e/README.md) for the
+scenarios (prefix stickiness, spreading, conversation pinning, killing model
+pods, killing a LoxyRouter replica, Redis outage) and what they caught.
 
 ## Install with Helm (recommended)
 
@@ -117,7 +132,9 @@ endpoint_picker:
   grpc_port: 9002      # default 9002
   health_port: 9003    # default 9003, plaintext, services "liveness" and "readiness"
   tls: true            # default true: self-signed cert, as gateways expect
+  fallbacks: 0         # next-best endpoints after the pick; 0 for agentgateway (rejects lists)
 discovery:
+  mode: kubernetes     # watch EndpointSlices (needs RBAC); or dns
   service: vllm-qwen-pods.default.svc.cluster.local
   ports: [8000]        # the InferencePool's targetPorts; several = several backends per pod
   type: vllm

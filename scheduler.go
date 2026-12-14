@@ -107,6 +107,7 @@ const (
 	RouteAffinity = "affinity"
 	RoutePrefix   = "prefix"
 	RouteScore    = "score"
+	RouteFallback = "fallback" // gateway had to use a fallback endpoint (primary failed)
 )
 
 // SetPrefixConfig configures prefix-cache-aware routing.
