@@ -64,10 +64,13 @@ func (c PrefixConfig) maxLoadSkew() int64 {
 // and Ollama generate (system + prompt). Content is kept raw: we only hash it,
 // so string vs. multi-part content needs no interpretation.
 type promptPayload struct {
-	Model    string          `json:"model"`
-	System   json.RawMessage `json:"system"`
-	Prompt   json.RawMessage `json:"prompt"`
-	Messages []struct {
+	Model string `json:"model"`
+	// Answer budget, for fair-queuing cost; vLLM accepts both names.
+	MaxTokens           int             `json:"max_tokens"`
+	MaxCompletionTokens int             `json:"max_completion_tokens"`
+	System              json.RawMessage `json:"system"`
+	Prompt              json.RawMessage `json:"prompt"`
+	Messages            []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
@@ -134,7 +137,11 @@ func rendezvousWeight(key uint64, name string) uint64 {
 	h.Write(kb[:])
 	h.Write([]byte(name))
 	// fnv's low bits mix poorly for short inputs; finalize with splitmix64.
-	x := h.Sum64()
+	return splitmix64(h.Sum64())
+}
+
+// splitmix64 is the SplitMix64 finalizer: spreads every input bit over the output.
+func splitmix64(x uint64) uint64 {
 	x ^= x >> 30
 	x *= 0xbf58476d1ce4e5b9
 	x ^= x >> 27

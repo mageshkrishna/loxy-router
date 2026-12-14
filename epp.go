@@ -84,8 +84,8 @@ type eppRequest struct {
 	endpoints string // "primary,fallback,..." as sent to the gateway
 	fellBack  bool   // the gateway reported a fallback endpoint served it
 	reason    string
-	start   time.Time
-	status  int // upstream HTTP status, from the response headers; 0 if unseen
+	start     time.Time
+	status    int // upstream HTTP status, from the response headers; 0 if unseen
 }
 
 // eppReject is an error the gateway turns into an HTTP response to the client.

@@ -45,6 +45,14 @@ type Scheduler struct {
 	plugin  SchedulerPlugin // optional — nil means built-in logic only
 	prefix  PrefixConfig
 	cluster *Cluster // nil = single replica, in-memory state
+
+	kv  *KVIndex   // exact KV-cache index from engine events; nil = off
+	tok *Tokenizer // turns requests into token IDs for kv lookups
+}
+
+// SetKVIndex turns on exact KV-cache routing.
+func (s *Scheduler) SetKVIndex(kv *KVIndex, tok *Tokenizer) {
+	s.kv, s.tok = kv, tok
 }
 
 // ConvStore remembers which backend served a conversation: in memory
@@ -106,6 +114,7 @@ const (
 	RoutePlugin   = "plugin"
 	RouteAffinity = "affinity"
 	RoutePrefix   = "prefix"
+	RouteKVCache  = "kvcache" // exact: the pod's KV cache events show it holds the prefix
 	RouteScore    = "score"
 	RouteFallback = "fallback" // gateway had to use a fallback endpoint (primary failed)
 )
@@ -167,7 +176,7 @@ func (s *Scheduler) PickExcluding(req clientRequest, exclude map[string]bool) (*
 func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (*Backend, string, error) {
 	model := normalizeModel(req.model)
 
-	all := s.pool.Available(model)
+	all := s.pool.AvailableFor(model, req.phase)
 	candidates := all
 	if len(exclude) > 0 {
 		candidates = make([]*Backend, 0, len(all))
@@ -202,10 +211,23 @@ func (s *Scheduler) PickWithReason(req clientRequest, exclude map[string]bool) (
 		return b, RouteAffinity, nil
 	}
 
+	// Exact KV-cache routing: the pod whose cache events show it holds the
+	// longest prefix of this request. If every candidate reports events and
+	// none holds any of it, the hash below would only guess, so skip it.
+	skipHash := false
+	if b, decided := s.kvPick(req, model, candidates); decided {
+		if b != nil {
+			return b, RouteKVCache, nil
+		}
+		skipHash = true
+	}
+
 	// Prefix affinity: requests sharing a prompt prefix go to the backend whose
 	// KV cache already holds it, unless that backend is notably busier.
-	if b := s.prefixPick(req, model, candidates); b != nil {
-		return b, RoutePrefix, nil
+	if !skipHash {
+		if b := s.prefixPick(req, model, candidates); b != nil {
+			return b, RoutePrefix, nil
+		}
 	}
 
 	b, err := s.pick(model, candidates)
@@ -285,8 +307,9 @@ func (s *Scheduler) score(b *Backend, model string) float64 {
 
 	var expectedMs float64
 	if s.isWarm(b, model) {
-		// Warm: pay (load+1) × reqMs — the +1 accounts for this new request.
-		expectedMs = float64(load+1) * reqMs
+		// Warm: pay (load+1) × reqMs — the +1 accounts for this new request —
+		// plus loading the LoRA adapter if it isn't active on this GPU.
+		expectedMs = float64(load+1)*reqMs + st.loraCostMs(model)
 	} else {
 		// Cold: pay the swap penalty up front, then queue behind existing load.
 		// The penalty scales with the target's VRAM usage: loading onto a fuller

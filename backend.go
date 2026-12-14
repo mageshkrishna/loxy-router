@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,9 @@ type Backend struct {
 	VRAMTotalMB   int64    // 0 = unknown; used to compute VRAMUsedPct for Ollama backends
 	maxConcurrent int      // from config; 0 = auto-compute from VRAM+model size
 	apiKey        string   // credential sent to this backend; "" = forward client headers unchanged
+
+	kvEventsEndpoint string // ZMQ endpoint of its KV cache events; "" = derive or none
+	Role             string // "prefill", "decode" or "" (both)
 
 	status         BackendStatus
 	inflight       atomic.Int64 // requests currently in flight through THIS replica
@@ -222,6 +226,9 @@ func newBackend(c BackendConfig, defaultAPIKey string) *Backend {
 		maxConcurrent: c.MaxConcurrent, // 0 = no explicit cap; the scraper fills one in
 		apiKey:        key,
 		status:        StatusDown, // pessimistic start; health loop will bring it up
+
+		kvEventsEndpoint: c.KVEventsEndpoint,
+		Role:             strings.ToLower(strings.TrimSpace(c.Role)),
 	}
 }
 
@@ -274,8 +281,18 @@ func (p *BackendPool) HealthLoop(interval time.Duration) {
 // Available returns all UP backends that support the given model and have
 // capacity remaining under their per-backend concurrency limit.
 func (p *BackendPool) Available(model string) []*Backend {
+	return p.AvailableFor(model, "")
+}
+
+// AvailableFor is Available for one phase of a request: "prefill" selects
+// prefill backends; "" or "decode" selects backends that generate (anything
+// but prefill-only).
+func (p *BackendPool) AvailableFor(model, phase string) []*Backend {
 	var out []*Backend
 	for _, b := range p.All() {
+		if (phase == RolePrefill) != (b.Role == RolePrefill) {
+			continue
+		}
 		if b.Status() == StatusUp && b.supportsModel(model) && b.hasCapacity() {
 			out = append(out, b)
 		}
@@ -290,6 +307,12 @@ func (p *BackendPool) All() []*Backend {
 	defer p.mu.RUnlock()
 	return slices.Clone(p.backends)
 }
+
+// Backend roles for prefill/decode disaggregation.
+const (
+	RolePrefill = "prefill"
+	RoleDecode  = "decode"
+)
 
 // LocalConcurrency is TotalConcurrency minus what other replicas already hold:
 // this replica's share of the remaining capacity, used as its admission-gate

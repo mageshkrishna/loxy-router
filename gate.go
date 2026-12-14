@@ -48,13 +48,93 @@ func (p Priority) String() string {
 // A maxInflight <= 0 disables the gate entirely: Acquire always admits and
 // Release is a no-op. This preserves the pre-Phase-3 behavior when unconfigured.
 type Gate struct {
-	maxInflight int            // static limit; used when limitFn is nil (tests)
-	limitFn     func() int     // dynamic limit: live sum of backend capacity (preferred)
+	maxInflight int        // static limit; used when limitFn is nil (tests)
+	limitFn     func() int // dynamic limit: live sum of backend capacity (preferred)
 	limits      [numPriorities]int
 
 	mu       sync.Mutex
 	inflight int
-	queues   [numPriorities][]chan struct{}
+	queues   [numPriorities][]*waiter
+
+	// Fair queuing between tenants (start-time fair queuing). Each waiter gets
+	// a virtual finish tag = max(vclock, tenant's last tag) + cost/weight, and
+	// a freed slot goes to the smallest tag in the highest-priority queue. A
+	// tenant that sends 10× more (or 10× bigger) requests gets its tags pushed
+	// 10× further out, so it can't starve the others; a tenant that was idle
+	// starts at vclock, so it earns no credit for its idle time.
+	weights    map[string]float64 // tenant -> weight; missing = defaultW
+	defaultW   float64
+	tenantCap  map[string]int // tenant -> max concurrent requests; 0 = none
+	vclock     float64
+	lastFinish map[string]float64
+	tenantIn   map[string]int // tenant -> running requests
+}
+
+type waiter struct {
+	ready  chan struct{}
+	tenant string
+	start  float64 // virtual start tag
+	finish float64 // virtual finish tag
+}
+
+// TenantConfig sets fairness between tenants. A request's tenant comes from
+// the header named Header (default X-Tenant); requests without it share the
+// tenant "default".
+type TenantConfig struct {
+	Header        string             `yaml:"header"`
+	DefaultWeight float64            `yaml:"default_weight"`
+	Weights       map[string]float64 `yaml:"weights"`
+	// MaxInflight caps a tenant's running requests across all backends
+	// (per router replica), so one tenant can't hold every slot.
+	MaxInflight map[string]int `yaml:"max_inflight"`
+}
+
+// tenantOf normalizes a tenant header value; untagged requests share "default".
+func tenantOf(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 128 {
+		return "default"
+	}
+	return v
+}
+
+func (c TenantConfig) header() string {
+	if c.Header != "" {
+		return c.Header
+	}
+	return "X-Tenant"
+}
+
+// SetTenants configures tenant weights and caps.
+func (g *Gate) SetTenants(c TenantConfig) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.weights, g.tenantCap = c.Weights, c.MaxInflight
+	g.defaultW = c.DefaultWeight
+}
+
+func (g *Gate) weight(t string) float64 {
+	if w, ok := g.weights[t]; ok && w > 0 {
+		return w
+	}
+	if g.defaultW > 0 {
+		return g.defaultW
+	}
+	return 1
+}
+
+// capped reports whether tenant t is at its concurrency cap.
+func (g *Gate) capped(t string) bool {
+	c := g.tenantCap[t]
+	return c > 0 && g.tenantIn[t] >= c
+}
+
+func (g *Gate) admit(t string) {
+	g.inflight++
+	if g.tenantIn == nil {
+		g.tenantIn = map[string]int{}
+	}
+	g.tenantIn[t]++
 }
 
 func NewGate(maxInflight int, limits [numPriorities]int) *Gate {
@@ -88,51 +168,60 @@ func (g *Gate) limit() int {
 // false immediately if the caller's priority queue is already full, or if ctx
 // is cancelled while the request is waiting (e.g. client disconnected).
 func (g *Gate) Acquire(p Priority, ctx context.Context) bool {
+	return g.AcquireFor(p, "", 1, ctx)
+}
+
+// AcquireFor is Acquire for a tenant. cost is the request's estimated size
+// (tokens); it is what fairness divides between tenants.
+func (g *Gate) AcquireFor(p Priority, tenant string, cost float64, ctx context.Context) bool {
 	limit := g.limit()
 	if limit <= 0 {
 		return true
 	}
+	if cost <= 0 {
+		cost = 1
+	}
 
 	g.mu.Lock()
 
-	// Fast path: capacity is free and nobody is already waiting ahead of us.
-	if g.inflight < limit && g.totalQueued() == 0 {
-		g.inflight++
+	// Fast path: a free slot and nobody waiting ahead of us.
+	if g.inflight < limit && g.totalQueued() == 0 && !g.capped(tenant) {
+		g.admit(tenant)
 		g.mu.Unlock()
 		return true
 	}
 
-	// Admission control: reject when this tier's queue is full.
+	// Shed rather than queue when this priority's queue is full.
 	if g.limits[p] > 0 && len(g.queues[p]) >= g.limits[p] {
 		g.mu.Unlock()
 		return false
 	}
 
-	ready := make(chan struct{})
-	g.queues[p] = append(g.queues[p], ready)
+	if g.lastFinish == nil {
+		g.lastFinish = map[string]float64{}
+	}
+	w := &waiter{ready: make(chan struct{}), tenant: tenant}
+	w.start = max(g.vclock, g.lastFinish[tenant])
+	w.finish = w.start + cost/g.weight(tenant)
+	g.lastFinish[tenant] = w.finish
+	g.queues[p] = append(g.queues[p], w)
+	// Slots may be free with only capped tenants queued: serve what can run.
+	g.wake()
 	g.mu.Unlock()
 
 	select {
-	case <-ready:
-		// Release transferred the slot to us.
+	case <-w.ready:
 		return true
 	case <-ctx.Done():
-		// Client disconnected — remove ourselves from the queue so the slot
-		// isn't phantom-held. Guard against a simultaneous Release() that may
-		// have already closed ready.
 		g.mu.Lock()
 		select {
-		case <-ready:
-			// We were woken just as the context was cancelled — we now own the
-			// slot. Release() alone returns it correctly (it decrements inflight
-			// and hands the slot to the next waiter). Do NOT also decrement here,
-			// or the slot is double-counted and inflight drifts negative.
+		case <-w.ready:
+			// Woken at the same instant: we hold a slot; give it back.
 			g.mu.Unlock()
-			g.Release()
+			g.ReleaseFor(tenant)
 		default:
-			// Not yet woken; remove from queue.
-			for i, ch := range g.queues[p] {
-				if ch == ready {
+			for i, x := range g.queues[p] {
+				if x == w {
 					g.queues[p] = append(g.queues[p][:i], g.queues[p][i+1:]...)
 					break
 				}
@@ -143,8 +232,12 @@ func (g *Gate) Acquire(p Priority, ctx context.Context) bool {
 	}
 }
 
-// Release returns a slot and hands it to the highest-priority waiter, if any.
-func (g *Gate) Release() {
+func (g *Gate) Release() { g.ReleaseFor("") }
+
+// ReleaseFor frees tenant's slot and hands it to the next waiter: the highest
+// priority first, and within it the smallest fair-queuing tag whose tenant is
+// under its cap.
+func (g *Gate) ReleaseFor(tenant string) {
 	if g.limit() <= 0 {
 		return
 	}
@@ -153,13 +246,54 @@ func (g *Gate) Release() {
 	defer g.mu.Unlock()
 
 	g.inflight--
-	for p := Priority(0); p < numPriorities; p++ {
-		if len(g.queues[p]) > 0 {
-			ready := g.queues[p][0]
-			g.queues[p] = g.queues[p][1:]
-			g.inflight++ // transfer the slot to the woken waiter
-			close(ready)
+	if g.tenantIn[tenant]--; g.tenantIn[tenant] <= 0 {
+		delete(g.tenantIn, tenant)
+	}
+	g.wake()
+}
+
+// wake admits queued waiters while slots are free.
+func (g *Gate) wake() {
+	for g.inflight < g.limit() {
+		p, i := g.next()
+		if i < 0 {
 			return
+		}
+		w := g.queues[p][i]
+		g.queues[p] = append(g.queues[p][:i], g.queues[p][i+1:]...)
+		g.vclock = max(g.vclock, w.start) // virtual time = start tag of the job entering service
+		g.admit(w.tenant)                 // transfer the slot to the woken waiter
+		close(w.ready)
+		if len(g.lastFinish) > 1024 {
+			g.pruneTags()
+		}
+	}
+}
+
+// next finds the waiter to serve: highest priority, then smallest tag.
+func (g *Gate) next() (Priority, int) {
+	for p := Priority(0); p < numPriorities; p++ {
+		best := -1
+		for i, w := range g.queues[p] {
+			if g.capped(w.tenant) {
+				continue
+			}
+			if best < 0 || w.finish < g.queues[p][best].finish {
+				best = i
+			}
+		}
+		if best >= 0 {
+			return p, best
+		}
+	}
+	return 0, -1
+}
+
+// pruneTags forgets tags no waiter can be affected by (at or behind vclock).
+func (g *Gate) pruneTags() {
+	for t, f := range g.lastFinish {
+		if f <= g.vclock {
+			delete(g.lastFinish, t)
 		}
 	}
 }
