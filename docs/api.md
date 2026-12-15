@@ -8,6 +8,7 @@ Port 8080 by default (`listen`).
 
 | Path | Needs a key* | What it does |
 |---|---|---|
+| `GET /v1/models`, `GET /api/tags` | yes | Models of all servers that are up, each listed once. `/api/tags` asks only Ollama servers |
 | `/v1/*` | yes | Forwarded: `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, ... |
 | `/api/*` | yes | Forwarded: `/api/chat`, `/api/generate`, ... |
 | `GET /status` | yes | State of every server, as JSON |
@@ -20,8 +21,10 @@ Any method and any path below `/v1/` and `/api/` is forwarded. Whether it works 
 `/v1/messages` (Anthropic format) needs an engine version that supports it, and `/api/*` works only on Ollama, so it
 fails if the request lands on a vLLM server.
 
-The model is read from `"model"` in the JSON body. Requests without one, such as `GET /v1/models`, behave
-[differently than you may expect](limits.md#model-lists-come-from-one-server).
+The model is read from `"model"` in the JSON body. A request without one can only go to servers that have no `models:` list.
+
+**Model lists** show only what LoxyRouter would route: if a server has a `models:` list, its other models are hidden. A
+server that doesn't answer within 5 seconds is left out. If none answers, the result is 503.
 
 In endpoint-picker mode there are two more ports: 9002 (gRPC, for the gateway) and 9003 (gRPC health checks).
 
@@ -33,7 +36,7 @@ All optional.
 |---|---|---|
 | `X-Priority` | `interactive` (default), `batch`, `background` | Order in the queue when all servers are full. Running requests are never interrupted |
 | `X-Conversation-Id` | any text | Send each turn to the same server |
-| `X-Tenant` (unreleased) | any text, up to 128 characters | Fair sharing between tenants. The name can be changed with `tenants.header` |
+| `X-Tenant` | any text, up to 128 characters | Fair sharing between tenants. The name can be changed with `tenants.header` |
 | `X-Request-Id` | any text | Passed on. Created if missing for prefill/decode requests |
 
 ## What is changed on the way
@@ -61,7 +64,7 @@ From LoxyRouter itself, with a body like `{"error":"no available backend"}`:
 | 429 | All servers busy, and the queue is full or the wait was too long. Has `Retry-After` | Wait, then retry |
 | 503 | No server can take it: unknown model, all down, or [all servers of this model full](limits.md#queueing-looks-at-all-servers-together) | Check `/status`, or retry |
 
-v0.2.0 answers 503 where newer code answers 429. Every other code comes from your model server.
+Before v0.3.0, overload was a 503. Every other code comes from your model server.
 
 A response that starts with 200 can still [fail halfway](failure-handling.md#a-cut-off-answer-must-look-cut-off).
 

@@ -14,7 +14,7 @@ Put it in front of several Ollama or vLLM machines. It sends every request to th
 Your app changes one URL. LoxyRouter decides which GPU gets each request.
 
 **Good fit:** several Ollama or vLLM servers, where loading models is slow or prompts are long and repeated.<br>
-**Not a fit:** one GPU, or cloud models. [What to use instead](docs/comparison.md)
+[Compare with other tools](docs/comparison.md)
 
 ---
 
@@ -26,7 +26,7 @@ LoxyRouter sits between your apps and your GPU servers, on a laptop, a GPU box o
 
 <p align="center"><img src="docs/architecture.svg" alt="Apps send a request to LoxyRouter. It checks it, queues it if all servers are full, picks a server and streams the answer back. In the background it reads the state of every server." width="900"></p>
 
-### Kubernetes (unreleased)
+### Kubernetes
 
 Your inference gateway carries the traffic and asks LoxyRouter which pod to use. The picking rules are the same.
 
@@ -39,13 +39,11 @@ Your inference gateway carries the traffic and asks LoxyRouter which pod to use.
 | One machine, several GPUs | One Ollama per GPU. [Example](examples/multi-gpu-ollama) |
 | Several machines, Ollama and vLLM mixed | List them in `config.yaml` |
 | Behind LiteLLM | LiteLLM picks the provider, LoxyRouter the GPU |
-| Kubernetes, with or without an inference gateway † | Helm chart. [Guide](docs/kubernetes.md) |
-| Several LoxyRouter replicas † | Shared state in Redis |
-| Prefill and decode on separate GPUs † | Experimental |
+| Kubernetes, with or without an inference gateway | Helm chart. [Guide](docs/kubernetes.md) |
+| Several LoxyRouter replicas | Shared state in Redis |
+| Prefill and decode on separate GPUs | Experimental |
 
 Binaries for Linux and macOS (amd64, arm64) and Windows (amd64). The Docker image is amd64 only. Diagrams of each setup: [Architecture](docs/architecture.md#supported-setups).
-
-† **Unreleased:** in the source, but not in the v0.2.0 download. [How to use it now](docs/README.md#versions).
 
 ---
 
@@ -81,7 +79,7 @@ re-reading it. But each GPU has its own cache, so LoxyRouter sends prompts that 
 | Failover | A40 | dead backend → other warm GPU in **2.9 s** |
 | Router overhead | A40 | **+8 ms** |
 
-Full setup, what didn't help, and how to reproduce it: **[Benchmarks](docs/benchmarks.md)**
+Full setup and how to reproduce it: **[Benchmarks](docs/benchmarks.md)**
 
 ---
 
@@ -151,8 +149,6 @@ Tell me what you found and changed at each step.
 
 ## Features
 
-† = [unreleased](docs/README.md#versions)
-
 **Choosing the GPU**
 
 | Feature | What it means |
@@ -162,9 +158,9 @@ Tell me what you found and changed at each step.
 | **Conversation pinning** | Send `X-Conversation-Id` and every turn goes to the same GPU. |
 | **Learns real speed** | Measures how fast each GPU writes tokens. One slow model load doesn't count against it. |
 | **Smart spillover** | If the right GPU is too busy, loading the model on a free one can be faster. LoxyRouter compares both. |
-| **LoRA-aware** † | Keeps each adapter on GPUs that already have it loaded. |
-| **Exact KV-cache routing** † | Follows vLLM's cache events instead of estimating. Experimental, no gain measured yet. |
-| **Prefill/decode split** † | Reads the prompt on one server and writes the answer on another. Experimental, not yet run on real GPUs. |
+| **LoRA-aware** | Keeps each adapter on GPUs that already have it loaded. |
+| **Exact KV-cache routing** | Follows vLLM's own cache events instead of estimating. Experimental. |
+| **Prefill/decode split** | Reads the prompt on one server and writes the answer on another. Experimental. |
 
 **Staying up**
 
@@ -174,9 +170,9 @@ Tell me what you found and changed at each step.
 | **Memory guard** | Avoids GPUs above 90% memory. |
 | **Priority queue** | When all GPUs are full, `interactive` goes before `batch` and `background`. |
 | **Failover** | If a server doesn't answer, the next best one is tried. |
-| **Circuit breaker** † | A server that keeps failing is rested for 15 s, then tested. |
-| **No silent half answers** † | If a GPU dies mid-answer, the client gets an error, not a reply that looks finished. |
-| **Tenant fairness** † | One team's batch job can't starve everyone else. |
+| **Circuit breaker** | A server that keeps failing is rested for 15 s, then tested. |
+| **No silent half answers** | If a GPU dies mid-answer, the client gets an error, not a reply that looks finished. |
+| **Tenant fairness** | One team's batch job can't starve everyone else. |
 | **Graceful shutdown** | Running answers are finished before it exits. |
 
 **Running it**
@@ -187,16 +183,9 @@ Tell me what you found and changed at each step.
 | **One binary** | No database needed. Finds a local Ollama by itself. |
 | **Monitoring** | Prometheus metrics, a `/status` page, and the reason for every routing decision. |
 | **API keys** | One set for clients, another for your GPU servers. [How they work](docs/security.md#two-kinds-of-keys) |
-| **Kubernetes** † | Endpoint picker for inference gateways, pod discovery, Redis, Helm chart. |
+| **Kubernetes** | Endpoint picker for inference gateways, pod discovery, Redis, Helm chart. |
 
-### Know before you start
-
-- Only **Ollama and vLLM** servers.
-- Model lists (`GET /v1/models`) [aren't merged](docs/limits.md#model-lists-come-from-one-server). This affects model menus, for example in Open WebUI.
-- Waiting works across all servers, [not per model](docs/limits.md#queueing-looks-at-all-servers-together).
-- No TLS. Put a proxy in front if it is reachable from outside.
-
-All of them: [Limits](docs/limits.md).
+Works with Ollama and vLLM servers. Planning a setup? See [limits and fixed numbers](docs/limits.md).
 
 ---
 

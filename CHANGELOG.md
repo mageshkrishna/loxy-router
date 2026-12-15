@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-12-15)
 
-In the source, but not in a downloadable version yet. [How to use it](docs/README.md#versions).
+Kubernetes, several replicas, and proper handling of failing servers.
 
 ### Changed: check these when upgrading
 
@@ -21,6 +21,7 @@ In the source, but not in a downloadable version yet. [How to use it](docs/READM
 - Exact KV-cache routing, LoRA-aware routing, tenant fairness, prefill/decode split. [Details](docs/routing-features.md)
 - Circuit breaker: a server that fails three times in a row rests for 15 s.
 - `polling` settings, and the metric `scheduler_backend_tripped`.
+- `GET /v1/models` and `GET /api/tags` list the models of all servers. They used to come from one server, or fail with 503 when every server had a `models:` list.
 - CI on every pull request.
 
 ### Fixed

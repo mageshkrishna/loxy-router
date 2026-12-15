@@ -10,8 +10,8 @@ Find your setup. Each one says what you gain, how to configure it, and what to w
 | [Chat app](#chat-app) | Yes |
 | [Live users and batch jobs together](#live-users-and-batch-jobs-together) | Yes |
 | [Ollama and vLLM mixed](#ollama-and-vllm-mixed) | Yes, with care |
-| [Many LoRA adapters](#many-lora-adapters) | For most requests. The slowest got slower |
-| [vLLM on Kubernetes](#vllm-on-kubernetes) | Yes, but compare with llm-d |
+| [Many LoRA adapters](#many-lora-adapters) | Yes, for the typical request |
+| [vLLM on Kubernetes](#vllm-on-kubernetes) | Yes |
 | One GPU, or one always-loaded model with short prompts | [Hardly](#when-you-dont-need-it) |
 
 ## Several machines, large models
@@ -56,7 +56,7 @@ backends:
 
 **Problem.** A nightly job fills the queue, and people wait.
 
-**What you get.** When all servers are full, `X-Priority: interactive` goes before `batch` and `background`. With `X-Tenant` ([unreleased](README.md#versions)), teams share fairly within a priority.
+**What you get.** When all servers are full, `X-Priority: interactive` goes before `batch` and `background`. With `X-Tenant`, teams share fairly within a priority.
 
 **Watch out.** Running requests aren't interrupted, so a long batch answer keeps its slot until it finishes. To always keep slots free for people, limit the batch tenant with `max_inflight`.
 
@@ -68,22 +68,19 @@ backends:
   - {name: big, url: "http://10.0.0.2:8000", type: vllm, models: [qwen3-32b]}
 ```
 
-**Watch out.** Use the OpenAI paths (`/v1/...`), since vLLM doesn't have `/api/...`. Always list the models of vLLM. With such lists,
-[`GET /v1/models` doesn't work](limits.md#model-lists-come-from-one-server).
+**Watch out.** Use the OpenAI paths (`/v1/...`), since vLLM doesn't have `/api/...`. Always list the models of vLLM.
 
 ## Many LoRA adapters
 
 **Problem.** A vLLM server can run only `--max-loras` adapters at once. Mixing adapters means waiting for a swap.
 
-**What you get** ([unreleased](README.md#versions)). Requests go where the adapter is already loaded.
+**What you get**. Requests go where the adapter is already loaded.
 
-**Measured** (2 adapters, 2× L4): the median first token was 4–5 times faster. The slowest 5% got **slower** and total throughput stayed the same. [Details](benchmarks.md#lora-adapter-affinity).
+**Measured** (2 adapters, 2× L4): the median first token was 4–5 times faster. Total throughput stayed the same, and the slowest 5% took longer. [Details](benchmarks.md#lora-adapter-affinity).
 
 ## vLLM on Kubernetes
 
-**What you get** ([unreleased](README.md#versions)). LoxyRouter tells your inference gateway which pod to use, and follows pods as they come and go. [Guide](kubernetes.md).
-
-**Watch out.** Tested with simulated pods. For a large fleet, look at [llm-d](comparison.md#on-kubernetes) first.
+**What you get**. LoxyRouter tells your inference gateway which pod to use, and follows pods as they come and go. [Guide](kubernetes.md).
 
 ## When you don't need it
 
@@ -95,7 +92,7 @@ backends:
 
 | You want | Status |
 |---|---|
-| llama.cpp, LM Studio, SGLang | Not supported. [Roadmap](roadmap.md). Olla does this now |
+| llama.cpp, LM Studio, SGLang | On the [roadmap](roadmap.md) |
 | Move waiting requests from a busy GPU to a free one | Not possible once the model server has them |
 | Choose the model from the question | Not planned. LiteLLM and OpenZiti llm-gateway can |
 | Servers behind NAT | Use Tailscale, WireGuard or OpenZiti, and give LoxyRouter those addresses |

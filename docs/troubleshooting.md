@@ -14,7 +14,7 @@ curl -s localhost:8080/metrics | grep -E 'backend_up|route_decisions'
 | `auto-discover: no backends found` | No Ollama on localhost ports 11434–11437 | Use `-config`, or set `SCHEDULER_BACKENDS` |
 | Same message inside Docker | `localhost` in a container is the container itself | Mount a config with real addresses, or use `--network host` on Linux |
 | A setting has no effect | It is misspelled or indented wrongly. Unknown settings are ignored silently | Compare with [Configuration](configuration.md) |
-| Kubernetes, Redis or LoRA settings have no effect | You run v0.2.0, which doesn't have them | [Build from source](README.md#versions) |
+| Kubernetes, Redis or LoRA settings have no effect | You run a version before v0.3.0 | Upgrade |
 
 ## `503 no available backend`
 
@@ -23,7 +23,7 @@ Look at `/status` and go down this list:
 | What you see | Cause | Fix |
 |---|---|---|
 | Every server is `down` | Just started (the first check takes a moment), wrong `url`, or firewall | From the same machine: `curl URL/api/version` for Ollama, `curl URL/health` for vLLM |
-| Servers are `up`, request is `GET /v1/models` or `/api/tags` | All servers have a `models:` list, and this request names no model | [Model lists](limits.md#model-lists-come-from-one-server) |
+| Only for `GET /api/tags` | There is no Ollama server, only vLLM | Use `/v1/models` |
 | `up`, but always 503 for one model | No server's `models:` contains it | Compare the spelling, including the tag |
 | `up`, and 503 only under load | All servers with this model are full, while another server has room | Raise `max_concurrent`, add a server, or retry in the client. [Why](limits.md#queueing-looks-at-all-servers-together) |
 | Ollama, `vram_used_pct` is 0.9 or more | Memory guard | Use smaller models, or correct `vram_total_mb` if it is too low |
@@ -59,7 +59,7 @@ Look at `/status` and go down this list:
 | Symptom | Cause | Fix |
 |---|---|---|
 | Router pod isn't ready | Ready means at least one model pod is up | `kubectl get pods -l app=YOUR_LABEL`; check `discovery.podSelector` |
-| Router pod restarts or `epp request` never appears | The image is v0.2.0, which has no gateway mode | [Use your own image](kubernetes.md#1-build-an-image) |
+| Router pod restarts or `epp request` never appears | The image is older than v0.3.0 and has no gateway mode | Upgrade |
 | Requests work, but LoxyRouter logs nothing | The gateway can't reach it, and `FailOpen` hides that | Check the Service and port 9002. Use `failureMode=FailClose` while testing |
 | `endpointslice discovery unavailable` | No permission to read EndpointSlices. DNS is used instead | Let the chart create its RBAC, or set `discovery.mode=dns` |
 | `EPP returned invalid address` in agentgateway | It doesn't accept lists | `endpointPicker.fallbacks=0` |

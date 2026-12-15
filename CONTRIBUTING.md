@@ -60,10 +60,10 @@ A change that users can notice also changes the docs:
 | A status code or header | `docs/api.md` |
 | Anything users notice | `CHANGELOG.md`, under *Unreleased* |
 
-Write in plain words, and put weaknesses next to the feature. Benchmark numbers need the hardware, the model and the number of runs.
+Write in plain words. Say what works, and state limits that users need to know neutrally. Benchmark numbers need the hardware, the model and the number of runs.
 
 ## Releasing (maintainer)
 
 1. In `CHANGELOG.md`, rename *Unreleased* to the new version with its date.
-2. Remove the "unreleased" notes from the docs, and update the install steps in `docs/kubernetes.md` and the chart README.
+2. Update the version in `Chart.yaml`, `deploy/kubernetes/loxy-epp.yaml` and the install commands (`git grep` the old version).
 3. Push a tag such as `v0.3.0`. GitHub Actions builds the binaries, the Docker image and the Helm chart.

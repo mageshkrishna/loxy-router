@@ -3,14 +3,12 @@
 Installs LoxyRouter as an endpoint picker for an inference gateway (default) or as a plain HTTP proxy. The
 [Kubernetes guide](../../docs/kubernetes.md) explains both.
 
-> The chart isn't published yet, and its default image (v0.2.0) has no endpoint picker, discovery or Redis support. Install from
-> this folder with [your own image](../../docs/kubernetes.md#1-build-an-image).
-
 ```bash
-helm install loxy charts/loxy-router \
-  --set image.repository=YOUR_REGISTRY/loxy-router --set image.tag=dev \
+helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router --version 0.3.0 \
   --set discovery.podSelector.app=vllm-qwen --set 'discovery.models={qwen}'
 ```
+
+To install from a clone instead, use `charts/loxy-router` in place of the `oci://` address.
 
 ## What it creates
 
@@ -33,7 +31,7 @@ helm install loxy charts/loxy-router \
 |---|---|---|
 | `mode` | `endpointPicker` | or `proxy` |
 | `replicaCount` | `1` | More than 1 needs `state.backend=redis` |
-| `image.repository`, `image.tag` | public image, v0.2.0 | Set both, see above |
+| `image.repository`, `image.tag` | public image, same version as the chart | amd64 only |
 | `discovery.podSelector` | `app: vllm-qwen` | Labels of your model pods |
 | `discovery.ports` | `[8000]` | Model server ports on each pod |
 | `discovery.type` | `vllm` | or `ollama` |

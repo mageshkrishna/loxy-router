@@ -7,7 +7,7 @@ Any tool that works with Ollama or an OpenAI-compatible server works with LoxyRo
 | OpenAI | `http://localhost:8080/v1` |
 | Ollama | `http://localhost:8080` (Ollama servers only, vLLM has no `/api`) |
 
-**If the tool shows a model list,** read [how model lists work](docs/limits.md#model-lists-come-from-one-server) first. With a `models:` list on every server, the menu stays empty and you enter the name by hand.
+**Model menus** show the models of all your servers.
 
 **If you set `api_keys`,** put the key where the tool asks for an API key.
 
@@ -38,8 +38,6 @@ Inside a container, `localhost` is the container itself. Use real addresses in `
 go install github.com/mageshkrishna/loxy-router@latest
 ```
 
-These give you v0.2.0. For newer features, [build from source](docs/README.md#versions).
-
 ---
 
 ## Zero-Config Start
@@ -69,8 +67,7 @@ docker run -d -p 3000:8080 \
 
 Open WebUI runs in a container, so `localhost` wouldn't reach LoxyRouter on your machine.
 
-The model menu comes from `/api/tags`. For it to work, don't set `models:` on your servers, and have the same models on all
-of them. For vLLM servers, add an OpenAI connection with the URL `http://host.docker.internal:8080/v1` in the settings instead.
+The model menu shows the models of all Ollama servers. For vLLM servers, add an OpenAI connection with the URL `http://host.docker.internal:8080/v1` in the settings instead.
 
 ---
 
@@ -199,7 +196,7 @@ curl http://localhost:8080/v1/chat/completions \
 |---|---|
 | `X-Priority: interactive` (default), `batch`, `background` | Order in the queue when all servers are full. Running requests aren't interrupted |
 | `X-Conversation-Id: <id>` | Every turn goes to the same server |
-| `X-Tenant: <name>` ([unreleased](docs/README.md#versions)) | Teams share capacity fairly |
+| `X-Tenant: <name>` | Teams share capacity fairly |
 
 Python example:
 ```python
@@ -219,7 +216,7 @@ response = client.chat.completions.create(
 
 For the gateway mode, discovery, the Helm chart and several replicas, see the [Kubernetes guide](docs/kubernetes.md).
 
-The smallest setup works with v0.2.0: one replica and a fixed list of servers.
+The smallest setup has one replica and a fixed list of servers.
 
 ```yaml
 apiVersion: apps/v1
@@ -237,7 +234,7 @@ spec:
       terminationGracePeriodSeconds: 40   # longer than timeouts.shutdown_secs
       containers:
         - name: loxy-router
-          image: ghcr.io/mageshkrishna/loxy-router:v0.2.0
+          image: ghcr.io/mageshkrishna/loxy-router:v0.3.0
           ports:
             - containerPort: 8080
           env:

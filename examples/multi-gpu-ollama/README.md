@@ -57,9 +57,8 @@ curl localhost:11434/status
 
 ## Using it with Open WebUI
 
-Leave `models:` unset, as in `loxyrouter.yaml`. All instances share one model
-store, so each of them returns the same model list. If you set `models:` on every
-backend, model lists stop working ([why](../../docs/limits.md#model-lists-come-from-one-server)).
+Point it at LoxyRouter as if it were Ollama. The model menu shows the models of
+all instances. Setup: [Integrations](../../INTEGRATIONS.md#open-webui).
 
 ## Adapting
 

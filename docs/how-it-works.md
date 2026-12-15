@@ -46,7 +46,7 @@ If the client sends `X-Conversation-Id`, the next turn goes to the server that a
 still has the conversation cached. This applies only while the model is loaded there and memory is below 90%. A pin
 is forgotten after 10 minutes without use.
 
-## 3. LoRA adapter already loaded (`lora`, unreleased)
+## 3. LoRA adapter already loaded (`lora`)
 
 For a LoRA request, servers that already run that adapter are kept and the others are dropped. If no server has it, those with a
 free adapter slot are kept. The next rules then choose among them. [Details](routing-features.md#lora-aware-routing).
@@ -62,7 +62,7 @@ hash. Each server gets a score from that hash, and the highest wins (*rendezvous
 - The same prompt start always gives the same server, without storing anything.
 - When a server leaves, only *its* prompts move. All others stay where their cache is.
 
-**By real cache contents (`kvcache`, optional, unreleased).** vLLM can report what it stores and evicts, so LoxyRouter
+**By real cache contents (`kvcache`, optional).** vLLM can report what it stores and evicts, so LoxyRouter
 knows instead of guessing. [Details](routing-features.md#exact-kv-cache-routing).
 
 **The busy limit.** If the chosen server has more than 4 requests (`max_load_skew`) above the least busy one, the cache

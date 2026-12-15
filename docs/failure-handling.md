@@ -3,8 +3,6 @@
 GPU servers fail in more ways than "down". This page lists each case, what LoxyRouter does, and why. It describes the
 **proxy**. Behind a Kubernetes gateway, the gateway handles retries ([see below](#behind-a-kubernetes-gateway)).
 
-Retrying on another server when one fails before answering is in v0.2.0. The rest of this page is [unreleased](README.md#versions).
-
 ## Summary
 
 | What happens | What LoxyRouter does | Counts against the server? |

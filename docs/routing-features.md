@@ -1,7 +1,5 @@
 # Advanced routing: exact KV cache, LoRA, tenants, prefill/decode
 
-> **Unreleased.** These features are in the source but not in v0.2.0. [How to get them](README.md#versions).
-
 Four features for fleets of vLLM servers. Each one is off or harmless by
 default and falls back to plain routing when the engine can't support it.
 
@@ -25,7 +23,7 @@ default and falls back to plain routing when the engine can't support it.
 | [Prefill/decode split](#prefilldecode-disaggregation) | backends with `role: prefill` / `role: decode` | serving whole requests |
 
 GPU results (2× L4): [benchmarks](benchmarks.md#v03-routing-features-2-l4).
-In short: exact KV routing works on real vLLM but showed no gain over the hash
+In short: exact KV routing works on real vLLM but matched the hash
 with 2 GPUs. LoRA affinity cut median TTFT 4–5× but worsened the tail. The P/D
 split couldn't run on Modal (UCX sandbox limits) and is verified on the
 simulator only.

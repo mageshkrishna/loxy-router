@@ -2,7 +2,7 @@
 # LoxyRouter Helm values. Common setups:
 #
 #   Endpoint picker behind an inference gateway (default):
-#     helm install loxy charts/loxy-router \
+#     helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router \
 #       --set discovery.podSelector.app=vllm-qwen --set discovery.models={qwen}
 #
 #   Several replicas (needs shared state):
