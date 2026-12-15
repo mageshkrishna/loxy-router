@@ -61,6 +61,7 @@ func main() {
 
 	gate := NewGate(0, cfg.queueLimits())
 	gate.SetTenants(cfg.Tenants)
+	gate.SetMaxWait(cfg.Queue.maxWait())
 	// The gate's global limit is the live sum of every backend's capacity, so it
 	// engages for priority ordering exactly when all backends are full — never
 	// rejecting while a backend is free, never admitting past real capacity. When
@@ -106,6 +107,7 @@ func main() {
 	}
 	proxy := NewProxy(sched, gate, metrics, cfg.responseHeaderTimeout())
 	proxy.tenantHeader = cfg.Tenants.header()
+	proxy.streamIdle = cfg.streamIdleTimeout()
 	for _, b := range cfg.Backends {
 		if strings.EqualFold(strings.TrimSpace(b.Role), RolePrefill) {
 			proxy.disagg = true

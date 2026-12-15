@@ -17,16 +17,6 @@ Each item links back to the gap it closes. Items are ordered by impact vs. effor
 
 ---
 
-### Circuit breakers per backend
-
-**Community signal:** "When one key hits rate limits, naive rotation keeps hammering it. Other keys get overwhelmed." / "We track success rates, response times, and error patterns per provider... If error rate spikes above threshold, that provider goes into circuit breaker state."
-
-**What it closes:** Right now LoxyRouter retries on failure but has no memory of a backend that's been failing repeatedly. A backend that is OOMing or network-partitioned keeps getting traffic until the scraper marks it DOWN.
-
-**What it takes:** A simple state machine per backend: CLOSED (normal) → OPEN (failing, stop routing) → HALF-OPEN (probe with one request) → CLOSED. Trigger on N consecutive errors within a window. Already have the error tracking plumbing; need the state machine.
-
----
-
 ### KV cache saturation threshold
 
 **Community signal:** "Monitor nvidia-smi via a sidecar, and trigger drain+failover when utilization crosses 90% for >3 consecutive seconds." / "you might want to use something domain specific like the KV cache utilization metric."

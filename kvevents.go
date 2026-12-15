@@ -167,16 +167,29 @@ func (k *KVEvents) subscribe(ctx context.Context, backend, endpoint string) {
 	k.index.Clear(backend)
 }
 
+// maxMissedEvents is how many lost messages a backend's view survives. An
+// engine announces a block only when it stores it, so after a reset a popular
+// prompt that stays cached would be invisible until it is evicted. Keeping the
+// view risks a few entries whose removal was missed, each costing a slower
+// request at worst. After a long outage most of the view is suspect, so reset.
+const maxMissedEvents = 256
+
 // handle applies one ZMQ message: [topic, seq (8 bytes big endian), payload].
 func (k *KVEvents) handle(backend string, frames [][]byte) {
 	if len(frames) < 3 {
 		return
 	}
 	if len(frames[1]) == 8 {
-		if k.index.observeSeq(backend, binary.BigEndian.Uint64(frames[1])) {
-			slog.Warn("kv events: missed events, resetting backend view", "backend", backend)
+		seq := binary.BigEndian.Uint64(frames[1])
+		missed, restarted := k.index.observeSeq(backend, seq)
+		switch {
+		case restarted || missed > maxMissedEvents:
+			slog.Warn("kv events: engine restarted or too many events missed, resetting backend view",
+				"backend", backend, "missed", missed)
 			k.index.Clear(backend)
-			k.index.observeSeq(backend, binary.BigEndian.Uint64(frames[1]))
+			k.index.observeSeq(backend, seq)
+		case missed > 0:
+			slog.Warn("kv events: missed events, keeping the rest", "backend", backend, "missed", missed)
 		}
 	}
 	events, err := decodeKVBatch(frames[2])
@@ -187,9 +200,9 @@ func (k *KVEvents) handle(backend string, frames [][]byte) {
 	for _, ev := range events {
 		switch ev.kind {
 		case "BlockStored":
-			k.index.Stored(backend, ev.hashes, ev.parent, ev.tokens, ev.blockSize, ev.lora)
+			k.index.Stored(backend, ev)
 		case "BlockRemoved":
-			k.index.Removed(backend, ev.hashes)
+			k.index.Removed(backend, ev.hashes, ev.tier)
 		case "AllBlocksCleared":
 			k.index.Clear(backend)
 		}
@@ -200,10 +213,12 @@ func (k *KVEvents) handle(backend string, frames [][]byte) {
 type kvEvent struct {
 	kind      string
 	hashes    []string
-	parent    string
+	parent    string // hash of the block before hashes[0]; "" = start of a prompt
 	tokens    []uint32
 	blockSize int
 	lora      string
+	tier      string   // "GPU", "CPU", ...; "" = unspecified
+	extra     []string // per block: what else identifies it (see extraKeys); "" = nothing
 }
 
 // decodeKVBatch decodes a msgpack EventBatch [ts, events, dp_rank?]. Events
@@ -226,7 +241,7 @@ func decodeKVBatch(payload []byte) ([]kvEvent, error) {
 	for _, e := range list {
 		var ev kvEvent
 		switch v := e.(type) {
-		case []any: // [tag, block_hashes, parent, token_ids, block_size, lora_id, medium, lora_name, ...]
+		case []any: // [tag, block_hashes, parent, token_ids, block_size, lora_id, medium, lora_name, extra_keys, ...]
 			if len(v) == 0 {
 				continue
 			}
@@ -240,12 +255,21 @@ func decodeKVBatch(payload []byte) ([]kvEvent, error) {
 				ev.parent = hashKey(v[2])
 				ev.tokens = asTokens(v[3])
 				ev.blockSize = asInt(v[4])
+				if len(v) > 6 {
+					ev.tier = asString(v[6])
+				}
 				if len(v) > 7 {
 					ev.lora = asString(v[7])
+				}
+				if len(v) > 8 {
+					ev.extra = extraKeys(v[8], ev.lora)
 				}
 			case "BlockRemoved":
 				if len(v) > 1 {
 					ev.hashes = hashKeys(v[1])
+				}
+				if len(v) > 2 {
+					ev.tier = asString(v[2])
 				}
 			}
 		case map[string]any:
@@ -255,12 +279,32 @@ func decodeKVBatch(payload []byte) ([]kvEvent, error) {
 			ev.tokens = asTokens(v["token_ids"])
 			ev.blockSize = asInt(v["block_size"])
 			ev.lora = asString(v["lora_name"])
+			ev.tier = asString(v["medium"])
+			ev.extra = extraKeys(v["extra_keys"], ev.lora)
 		default:
 			continue
 		}
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+// extraKeys flattens an event's extra_keys (per block: image hashes, cache
+// salt, ...) to one string per block. The adapter name is left out: vLLM lists
+// it here too, but the chain root already covers it.
+func extraKeys(v any, lora string) []string {
+	list, _ := v.([]any)
+	out := make([]string, len(list))
+	for i, block := range list {
+		items, _ := block.([]any)
+		if lora != "" && len(items) > 0 && asString(items[0]) == lora {
+			items = items[1:]
+		}
+		if len(items) > 0 {
+			out[i] = fmt.Sprintf("%q", items)
+		}
+	}
+	return out
 }
 
 // hashKey turns an engine block hash (int or bytes) into a map key. nil and

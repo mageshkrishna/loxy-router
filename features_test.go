@@ -33,10 +33,10 @@ func TestKVIndexMatchFollowsChain(t *testing.T) {
 	prompt := toks(100, 12) // 3 blocks of 4
 	// Pod a caches blocks 0-1 in one event, then block 2 in a later event
 	// whose parent is block 1 (how vLLM reports a growing prompt).
-	x.Stored("a", []string{"h0", "h1"}, "", prompt[:8], 4, "")
-	x.Stored("a", []string{"h2"}, "h1", prompt[8:12], 4, "")
+	x.Stored("a", kvEvent{hashes: []string{"h0", "h1"}, tokens: prompt[:8], blockSize: 4})
+	x.Stored("a", kvEvent{hashes: []string{"h2"}, parent: "h1", tokens: prompt[8:12], blockSize: 4})
 	// Pod b holds only the first block.
-	x.Stored("b", []string{"k0"}, "", prompt[:4], 4, "")
+	x.Stored("b", kvEvent{hashes: []string{"k0"}, tokens: prompt[:4], blockSize: 4})
 
 	m := x.Match(append(prompt, 7, 7), "", []string{"a", "b", "c"})
 	if m["a"] != 12 || m["b"] != 4 || m["c"] != 0 {
@@ -51,7 +51,7 @@ func TestKVIndexMatchFollowsChain(t *testing.T) {
 
 	// Evicting a's middle block cuts its match there: prefix caching only
 	// helps up to the first missing block.
-	x.Removed("a", []string{"h1"})
+	x.Removed("a", []string{"h1"}, "")
 	if m := x.Match(prompt, "", []string{"a"}); m["a"] != 4 {
 		t.Fatalf("after eviction a matches %d tokens, want 4", m["a"])
 	}
@@ -65,7 +65,7 @@ func TestKVIndexMatchFollowsChain(t *testing.T) {
 func TestKVIndexLoRAAndOrphans(t *testing.T) {
 	x := NewKVIndex()
 	p := toks(1, 8)
-	x.Stored("a", []string{"x0", "x1"}, "", p, 4, "sql-adapter")
+	x.Stored("a", kvEvent{hashes: []string{"x0", "x1"}, tokens: p, blockSize: 4, lora: "sql-adapter"})
 	if m := x.Match(p, "", []string{"a"}); m["a"] != 0 {
 		t.Fatal("base-model request must not match adapter blocks")
 	}
@@ -74,22 +74,21 @@ func TestKVIndexLoRAAndOrphans(t *testing.T) {
 	}
 	// A block whose parent we never saw (stored before we subscribed) can't be
 	// placed in the chain and is ignored rather than guessed.
-	x.Stored("b", []string{"y2"}, "unknown-parent", toks(50, 4), 4, "")
+	x.Stored("b", kvEvent{hashes: []string{"y2"}, parent: "unknown-parent", tokens: toks(50, 4), blockSize: 4})
 	if x.Size()["b"] != 0 {
 		t.Fatal("orphan block was indexed")
 	}
 }
 
-func TestKVIndexSeqGap(t *testing.T) {
+func TestKVIndexObserveSeq(t *testing.T) {
 	x := NewKVIndex()
-	if x.observeSeq("a", 5) {
-		t.Fatal("first seq is not a gap")
-	}
-	if x.observeSeq("a", 6) {
-		t.Fatal("6 after 5 is not a gap")
-	}
-	if !x.observeSeq("a", 9) {
-		t.Fatal("9 after 6 is a gap")
+	for _, tc := range []struct {
+		seq, missed uint64
+		restarted   bool
+	}{{5, 0, false}, {6, 0, false}, {9, 2, false}, {9, 0, true}, {0, 0, true}, {1, 0, false}} {
+		if m, r := x.observeSeq("a", tc.seq); m != tc.missed || r != tc.restarted {
+			t.Fatalf("seq %d: missed=%d restarted=%v, want %d %v", tc.seq, m, r, tc.missed, tc.restarted)
+		}
 	}
 }
 
@@ -229,14 +228,14 @@ func TestKVPickRoutesToHolder(t *testing.T) {
 
 	// Every pod reports events; each holds something unrelated.
 	for _, b := range bs {
-		idx.Stored(b.Name, []string{"z" + b.Name}, "", toks(5000, 16), 16, "")
+		idx.Stored(b.Name, kvEvent{hashes: []string{"z" + b.Name}, tokens: toks(5000, 16), blockSize: 16})
 	}
 	// Whatever the hash would say, the pod that really holds the prompt wins.
 	want := bs[0]
 	if h := s.prefixPick(req, "m", bs); h == bs[0] {
 		want = bs[1] // make sure we're not agreeing with the hash by luck
 	}
-	idx.Stored(want.Name, []string{"p0", "p1"}, "", asTok(text)[:32], 16, "")
+	idx.Stored(want.Name, kvEvent{hashes: []string{"p0", "p1"}, tokens: asTok(text)[:32], blockSize: 16})
 
 	got, reason, err := s.PickWithReason(req, nil)
 	if err != nil || got != want || reason != RouteKVCache {
@@ -250,7 +249,7 @@ func TestKVPickRoutesToHolder(t *testing.T) {
 
 	// Evicted everywhere: every pod reports and none holds it, so this is
 	// a load decision, not a hash guess.
-	idx.Removed(want.Name, []string{"p0", "p1"})
+	idx.Removed(want.Name, []string{"p0", "p1"}, "")
 	if _, reason, _ := s.PickWithReason(req, nil); reason != RouteScore {
 		t.Fatalf("after eviction reason = %s, want score", reason)
 	}
@@ -391,7 +390,7 @@ func serveOrder(t *testing.T, g *Gate, waiters []struct {
 	var mu sync.Mutex
 	var order []string
 	var wg sync.WaitGroup
-	for _, w := range waiters {
+	for i, w := range waiters {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -402,11 +401,10 @@ func serveOrder(t *testing.T, g *Gate, waiters []struct {
 			}
 		}()
 		// Queue in a known order.
-		want := len(g.queues[PriorityInteractive]) + 1
 		eventually(t, "queued", func() bool {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			return len(g.queues[PriorityInteractive]) == want
+			return len(g.queues[PriorityInteractive]) == i+1
 		})
 	}
 	release := "seed"

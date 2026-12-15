@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 )
 
 var ErrNoBackend = errors.New("no available backend")
@@ -47,6 +48,8 @@ type Scheduler struct {
 	cluster *Cluster // nil = single replica, in-memory state
 
 	noLoRA bool // LoRA adapter affinity off
+
+	tie atomic.Uint64 // rotates bestScore among equals
 
 	kv  *KVIndex   // exact KV-cache index from engine events; nil = off
 	tok *Tokenizer // turns requests into token IDs for kv lookups
@@ -297,17 +300,23 @@ func (s *Scheduler) pick(model string, candidates []*Backend) (*Backend, error) 
 }
 
 // bestScore picks the backend with the highest expected-throughput score.
+// Equals take turns: otherwise the first one listed would get all light
+// traffic while the others sit idle.
 func (s *Scheduler) bestScore(model string, backends []*Backend) *Backend {
-	var best *Backend
+	var best []*Backend
 	var bestScore float64
 	for _, b := range backends {
-		sc := s.score(b, model)
-		if best == nil || sc > bestScore {
-			best = b
-			bestScore = sc
+		switch sc := s.score(b, model); {
+		case len(best) == 0 || sc > bestScore:
+			best, bestScore = append(best[:0], b), sc
+		case sc == bestScore:
+			best = append(best, b)
 		}
 	}
-	return best
+	if len(best) == 1 {
+		return best[0]
+	}
+	return best[(s.tie.Add(1)-1)%uint64(len(best))]
 }
 
 // score computes an expected-TTFT-based score for a backend.

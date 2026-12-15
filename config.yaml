@@ -23,11 +23,12 @@ listen: ":8080"
 #   backend has a cap (a backend without one is auto-sized from its VRAM).
 #
 # queue: per-priority limits on how many requests may wait before new arrivals
-#   of that tier are rejected with 503 (admission control). Defaults shown.
+#   of that tier are rejected with 429 (admission control). Defaults shown.
 # queue:
 #   interactive: 50
 #   batch: 200
 #   background: 100
+#   max_wait_secs: 300   # longest a request may queue, then 429; negative = no limit
 #
 # Session affinity is automatic: send a stable X-Conversation-Id header and
 # follow-up turns route back to the backend holding that conversation's KV cache.
@@ -85,6 +86,9 @@ listen: ":8080"
 #                              # exceed a cold model load (~25s); does NOT limit
 #                              # streaming once headers arrive. Raise it if you
 #                              # serve slow NON-streaming completions.
+#   stream_idle_secs: 300     # longest silence inside a response, the wait for
+#                              # the first token included. Not a limit on total
+#                              # length. Negative = no limit.
 #   shutdown_secs: 30          # how long SIGTERM/SIGINT drains in-flight requests
 #                              # before forcing exit (graceful shutdown).
 

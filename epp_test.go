@@ -464,3 +464,16 @@ func TestEPPFallbackMarksPrimaryDown(t *testing.T) {
 		t.Fatalf("fallback route metric = %d, want 1", got)
 	}
 }
+
+func TestEPPRefusesTransferParams(t *testing.T) {
+	h := newEPPHarness(t, 1, 0)
+	s := h.open(t)
+	send(t, s, reqHeaders(false, nil))
+	send(t, s, reqBody([]byte(`{"model":"m","messages":[],"kv_transfer_params":{"remote_host":"10.6.6.6"}}`), true))
+	if ir := recv(t, s).GetImmediateResponse(); ir == nil || ir.GetStatus().GetCode() != 400 {
+		t.Fatalf("want immediate 400, got %v", ir)
+	}
+	if n := h.totalInflight(); n != 0 {
+		t.Fatalf("refused request holds %d slots", n)
+	}
+}

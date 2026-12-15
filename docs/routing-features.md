@@ -47,10 +47,17 @@ root. vLLM's own hash is kept only to link an event to its parent block and to
 apply removals.
 
 **Correctness rules.**
-- A gap in an event stream's sequence numbers means events were missed, so
-  that server's view is dropped and rebuilt from new events.
-- A reconnect also starts that server from empty. A stale entry is worse than
-  a missing one.
+- A small gap in an event stream's sequence numbers (up to 256 messages) keeps
+  the rest of that server's view. vLLM announces a block only when it stores
+  it, so after a reset a popular prompt that stays cached would be invisible
+  until it is evicted. The cost is a possible stale entry: one slower request.
+- A larger gap, or numbering that goes back (the engine restarted), empties that
+  server's view.
+- A block can have copies, for example on the GPU and in CPU memory. It counts
+  as gone when the last copy is.
+- Requests with images, audio, video or a `cache_salt` use hash-based prefix
+  routing. vLLM keys those blocks on more than their tokens, so the index can't
+  match them.
 - `AllBlocksCleared` (for example from `/reset_prefix_cache`) empties the
   server.
 - A block whose parent was never seen is ignored rather than guessed.
@@ -177,6 +184,9 @@ vllm serve MODEL --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role"
 Limits:
 - Proxy mode with static backends only. Discovered pods have no role yet.
 - One prefill call per request. Decode retries don't re-run prefill.
+- `kv_transfer_params` and similar fields (`bootstrap_host`, ...) tell an engine
+  which host to pull KV cache from, so LoxyRouter removes them from client
+  requests. In endpoint-picker mode such requests get a 400.
 
 ## Testing locally without a GPU
 

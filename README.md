@@ -133,8 +133,9 @@ Tell me what you found and changed at each step.
 |---|---|
 | **Memory guard** | Stops sending work to a GPU above 90% memory (or 90% KV cache on vLLM) before it crashes. |
 | **Hard limits per GPU** | `max_concurrent` is a real ceiling, even when many requests arrive at once. |
-| **Priority queues** | When every GPU is full, `interactive` requests go before `batch` and `background`. Past the queue limit, a fast 503. |
-| **Automatic failover** | If a GPU is unreachable, the request retries on the next best one. |
+| **Priority queues** | When every GPU is full, `interactive` requests go before `batch` and `background`. Past the queue limit, a fast 429 with `Retry-After`. |
+| **Automatic failover** | If a GPU is unreachable or hangs, the request retries on the next best one, and a GPU that keeps failing is rested. |
+| **No silent half answers** | If a GPU dies mid-answer, the client gets an error instead of a reply that looks finished. |
 | **Graceful shutdown** | On restart it finishes streaming answers already in progress before exiting. |
 
 **Operations: easy to run**

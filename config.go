@@ -89,6 +89,12 @@ type TimeoutConfig struct {
 	// any headers will be cut off; raise it if you serve those.
 	ResponseHeaderSecs int `yaml:"response_header_secs"`
 
+	// StreamIdleSecs is the longest a backend may stay silent in the middle of a
+	// response before it is given up on. It is not a limit on total length. The
+	// wait for the first token counts when the engine sends headers early, so
+	// keep it above your worst queueing time. Negative disables it.
+	StreamIdleSecs int `yaml:"stream_idle_secs"`
+
 	// ShutdownSecs bounds how long graceful shutdown waits for in-flight requests
 	// to drain before forcing exit.
 	ShutdownSecs int `yaml:"shutdown_secs"`
@@ -97,6 +103,7 @@ type TimeoutConfig struct {
 const (
 	defaultResponseHeaderSecs = 120
 	defaultShutdownSecs       = 30
+	defaultQueueWaitSecs      = 300
 )
 
 // responseHeaderTimeout is the backend response-header deadline, with the default
@@ -107,6 +114,18 @@ func (c Config) responseHeaderTimeout() time.Duration {
 		s = defaultResponseHeaderSecs
 	}
 	return time.Duration(s) * time.Second
+}
+
+// streamIdleTimeout is the longest silence allowed inside a response; 0 = no limit.
+func (c Config) streamIdleTimeout() time.Duration {
+	switch s := c.Timeouts.StreamIdleSecs; {
+	case s < 0:
+		return 0
+	case s == 0:
+		return defaultStreamIdle
+	default:
+		return time.Duration(s) * time.Second
+	}
 }
 
 // shutdownTimeout is the graceful-drain deadline, with the default applied when unset.
@@ -125,6 +144,22 @@ type QueueConfig struct {
 	Interactive int `yaml:"interactive"`
 	Batch       int `yaml:"batch"`
 	Background  int `yaml:"background"`
+
+	// MaxWaitSecs is how long a request may queue before it is turned away with
+	// a 429. Default 300; negative means no limit.
+	MaxWaitSecs int `yaml:"max_wait_secs"`
+}
+
+// maxWait is the queueing limit; 0 = none.
+func (c QueueConfig) maxWait() time.Duration {
+	switch s := c.MaxWaitSecs; {
+	case s < 0:
+		return 0
+	case s == 0:
+		return defaultQueueWaitSecs * time.Second
+	default:
+		return time.Duration(s) * time.Second
+	}
 }
 
 type BackendConfig struct {

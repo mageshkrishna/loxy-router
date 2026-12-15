@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Priority orders requests competing for limited backend capacity. Lower values
@@ -51,6 +53,7 @@ type Gate struct {
 	maxInflight int        // static limit; used when limitFn is nil (tests)
 	limitFn     func() int // dynamic limit: live sum of backend capacity (preferred)
 	limits      [numPriorities]int
+	maxWait     time.Duration // longest a request may queue; <= 0 = no limit
 
 	mu       sync.Mutex
 	inflight int
@@ -68,7 +71,17 @@ type Gate struct {
 	vclock     float64
 	lastFinish map[string]float64
 	tenantIn   map[string]int // tenant -> running requests
+
+	// How fast the queue drains, for RetryAfterSecs.
+	lastWake time.Time
+	wakeGap  time.Duration // moving average of the time between admissions from the queue
 }
+
+// Why Admit turned a request away.
+var (
+	errQueueFull    = errors.New("queue full")
+	errQueueTimeout = errors.New("waited too long in queue")
+)
 
 type waiter struct {
 	ready  chan struct{}
@@ -171,12 +184,31 @@ func (g *Gate) Acquire(p Priority, ctx context.Context) bool {
 	return g.AcquireFor(p, "", 1, ctx)
 }
 
-// AcquireFor is Acquire for a tenant. cost is the request's estimated size
-// (tokens); it is what fairness divides between tenants.
+// AcquireFor is Acquire for a tenant.
 func (g *Gate) AcquireFor(p Priority, tenant string, cost float64, ctx context.Context) bool {
+	return g.Admit(ctx, p, tenant, cost) == nil
+}
+
+// SetMaxWait bounds how long a request may queue; d <= 0 means no limit.
+func (g *Gate) SetMaxWait(d time.Duration) { g.maxWait = d }
+
+// RetryAfterSecs estimates when a turned-away client could get in: the queue's
+// length times its recent pace, between 1 and 60 seconds.
+func (g *Gate) RetryAfterSecs() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	wait := g.wakeGap.Seconds() * float64(g.totalQueued())
+	return int(min(max(math.Ceil(wait), 1), 60))
+}
+
+// Admit blocks until tenant may dispatch a request and then returns nil; pair
+// that with ReleaseFor. Otherwise it returns errQueueFull, errQueueTimeout or
+// ctx's error. cost is the request's estimated size (tokens); it is what
+// fairness divides between tenants.
+func (g *Gate) Admit(ctx context.Context, p Priority, tenant string, cost float64) error {
 	limit := g.limit()
 	if limit <= 0 {
-		return true
+		return nil
 	}
 	if cost <= 0 {
 		cost = 1
@@ -188,13 +220,13 @@ func (g *Gate) AcquireFor(p Priority, tenant string, cost float64, ctx context.C
 	if g.inflight < limit && g.totalQueued() == 0 && !g.capped(tenant) {
 		g.admit(tenant)
 		g.mu.Unlock()
-		return true
+		return nil
 	}
 
 	// Shed rather than queue when this priority's queue is full.
 	if g.limits[p] > 0 && len(g.queues[p]) >= g.limits[p] {
 		g.mu.Unlock()
-		return false
+		return errQueueFull
 	}
 
 	if g.lastFinish == nil {
@@ -204,32 +236,50 @@ func (g *Gate) AcquireFor(p Priority, tenant string, cost float64, ctx context.C
 	w.start = max(g.vclock, g.lastFinish[tenant])
 	w.finish = w.start + cost/g.weight(tenant)
 	g.lastFinish[tenant] = w.finish
+	if g.totalQueued() == 0 {
+		g.lastWake = time.Now() // idle time must not count as a slow queue
+	}
 	g.queues[p] = append(g.queues[p], w)
 	// Slots may be free with only capped tenants queued: serve what can run.
 	g.wake()
 	g.mu.Unlock()
 
+	var expired <-chan time.Time // nil (never fires) without a limit
+	if g.maxWait > 0 {
+		t := time.NewTimer(g.maxWait)
+		defer t.Stop()
+		expired = t.C
+	}
+	err := errQueueTimeout
 	select {
 	case <-w.ready:
-		return true
+		return nil
+	case <-expired:
 	case <-ctx.Done():
-		g.mu.Lock()
-		select {
-		case <-w.ready:
-			// Woken at the same instant: we hold a slot; give it back.
-			g.mu.Unlock()
-			g.ReleaseFor(tenant)
-		default:
-			for i, x := range g.queues[p] {
-				if x == w {
-					g.queues[p] = append(g.queues[p][:i], g.queues[p][i+1:]...)
-					break
-				}
-			}
-			g.mu.Unlock()
-		}
-		return false
+		err = ctx.Err()
 	}
+
+	g.mu.Lock()
+	select {
+	case <-w.ready:
+		// Woken at the same instant, so we hold a slot: use it, or give it back
+		// if the client is gone.
+		g.mu.Unlock()
+		if ctx.Err() == nil {
+			return nil
+		}
+		g.ReleaseFor(tenant)
+		return ctx.Err()
+	default:
+	}
+	for i, x := range g.queues[p] {
+		if x == w {
+			g.queues[p] = append(g.queues[p][:i], g.queues[p][i+1:]...)
+			break
+		}
+	}
+	g.mu.Unlock()
+	return err
 }
 
 func (g *Gate) Release() { g.ReleaseFor("") }
@@ -263,6 +313,9 @@ func (g *Gate) wake() {
 		g.queues[p] = append(g.queues[p][:i], g.queues[p][i+1:]...)
 		g.vclock = max(g.vclock, w.start) // virtual time = start tag of the job entering service
 		g.admit(w.tenant)                 // transfer the slot to the woken waiter
+		now := time.Now()
+		g.wakeGap = (g.wakeGap*4 + now.Sub(g.lastWake)) / 5
+		g.lastWake = now
 		close(w.ready)
 		if len(g.lastFinish) > 1024 {
 			g.pruneTags()

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"hash/fnv"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -19,25 +21,47 @@ import (
 // rebuild a chain we control:
 //
 //	key(block 0) = H(root(lora), tokens[0:bs])
-//	key(block i) = H(key(block i-1), tokens[i*bs:(i+1)*bs])
+//	key(block i) = H(key(block i-1), tokens[i*bs:(i+1)*bs], extra)
+//
+// extra is whatever besides the tokens makes the block unique to the engine,
+// such as the hash of an image whose placeholder tokens it covers. Requests are
+// hashed without it, so such blocks (and those after them) never match.
 //
 // Hashing a request's tokens the same way finds its cached blocks. vLLM's own
 // hash is kept only to resolve each event's parent block and later removals.
 type KVIndex struct {
 	mu     sync.RWMutex
-	pods   map[string]*podBlocks          // backend name -> its blocks
-	blocks map[uint64]map[string]struct{} // chain key -> backends holding it
+	pods   map[string]*podBlocks     // backend name -> its blocks
+	blocks map[uint64]map[string]int // chain key -> backend -> how many of its blocks have this key
 }
 
 type podBlocks struct {
-	keys      map[string]uint64 // engine block hash -> chain key
+	keys      map[string]*heldBlock // engine block hash -> block
 	blockSize int
 	lastSeq   uint64
 	seen      bool // lastSeq is valid
 }
 
+// heldBlock is one engine block. The engine can hold copies (on the GPU and,
+// with offloading, in CPU memory; or twice in one place) and reports each copy
+// coming and going, so the block is gone only when the last copy is.
+type heldBlock struct {
+	key   uint64
+	tiers []string // one entry per copy
+}
+
+// defaultTier is where a block is when the event doesn't say.
+const defaultTier = "gpu"
+
+func normalizeTier(t string) string {
+	if t == "" {
+		return defaultTier
+	}
+	return strings.ToLower(t)
+}
+
 func NewKVIndex() *KVIndex {
-	return &KVIndex{pods: map[string]*podBlocks{}, blocks: map[uint64]map[string]struct{}{}}
+	return &KVIndex{pods: map[string]*podBlocks{}, blocks: map[uint64]map[string]int{}}
 }
 
 // chainRoot starts a chain. Blocks computed under a LoRA adapter are a
@@ -49,7 +73,7 @@ func chainRoot(lora string) uint64 {
 	return h.Sum64()
 }
 
-func chainNext(parent uint64, tokens []uint32) uint64 {
+func chainNext(parent uint64, tokens []uint32, extra string) uint64 {
 	h := fnv.New64a()
 	var b [8]byte
 	binary.LittleEndian.PutUint64(b[:], parent)
@@ -59,13 +83,14 @@ func chainNext(parent uint64, tokens []uint32) uint64 {
 		binary.LittleEndian.PutUint32(t[:], tok)
 		h.Write(t[:])
 	}
+	h.Write([]byte(extra))
 	return splitmix64(h.Sum64())
 }
 
 func (x *KVIndex) pod(name string) *podBlocks {
 	p := x.pods[name]
 	if p == nil {
-		p = &podBlocks{keys: map[string]uint64{}}
+		p = &podBlocks{keys: map[string]*heldBlock{}}
 		x.pods[name] = p
 	}
 	return p
@@ -74,65 +99,86 @@ func (x *KVIndex) pod(name string) *podBlocks {
 func (x *KVIndex) add(key uint64, pod string) {
 	s := x.blocks[key]
 	if s == nil {
-		s = map[string]struct{}{}
+		s = map[string]int{}
 		x.blocks[key] = s
 	}
-	s[pod] = struct{}{}
+	s[pod]++
 }
 
 func (x *KVIndex) drop(key uint64, pod string) {
 	if s := x.blocks[key]; s != nil {
-		delete(s, pod)
+		if s[pod]--; s[pod] <= 0 {
+			delete(s, pod)
+		}
 		if len(s) == 0 {
 			delete(x.blocks, key)
 		}
 	}
 }
 
-// Stored records blocks a pod just cached. parent is the engine hash of the
-// block before the first one ("" for the start of a prompt). Blocks whose
+// Stored records the blocks of a BlockStored event. Blocks whose
 // parent we never saw (stored before we subscribed) can't be placed in the
 // chain, so they are skipped; they are simply not routable.
-func (x *KVIndex) Stored(pod string, hashes []string, parent string, tokens []uint32, blockSize int, lora string) {
-	if blockSize <= 0 || len(hashes) == 0 {
+func (x *KVIndex) Stored(pod string, ev kvEvent) {
+	if ev.blockSize <= 0 || len(ev.hashes) == 0 {
 		return
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	p := x.pod(pod)
-	p.blockSize = blockSize
+	p.blockSize = ev.blockSize
 
-	key := chainRoot(lora)
-	if parent != "" {
-		k, ok := p.keys[parent]
+	key := chainRoot(ev.lora)
+	if ev.parent != "" {
+		held, ok := p.keys[ev.parent]
 		if !ok {
 			return
 		}
-		key = k
+		key = held.key
 	}
-	for i, h := range hashes {
-		lo, hi := i*blockSize, (i+1)*blockSize
-		if hi > len(tokens) {
+	tier := normalizeTier(ev.tier)
+	for i, h := range ev.hashes {
+		lo, hi := i*ev.blockSize, (i+1)*ev.blockSize
+		if hi > len(ev.tokens) {
 			return // partial block: vLLM only caches full ones
 		}
-		key = chainNext(key, tokens[lo:hi])
-		p.keys[h] = key
-		x.add(key, pod)
+		extra := ""
+		if i < len(ev.extra) {
+			extra = ev.extra[i]
+		}
+		key = chainNext(key, ev.tokens[lo:hi], extra)
+		held := p.keys[h]
+		if held == nil {
+			held = &heldBlock{key: key}
+			p.keys[h] = held
+			x.add(key, pod)
+		}
+		held.tiers = append(held.tiers, tier)
 	}
 }
 
-// Removed records blocks a pod evicted.
-func (x *KVIndex) Removed(pod string, hashes []string) {
+// Removed records that a copy of each block left tier.
+func (x *KVIndex) Removed(pod string, hashes []string, tier string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	p := x.pods[pod]
 	if p == nil {
 		return
 	}
+	tier = normalizeTier(tier)
 	for _, h := range hashes {
-		if key, ok := p.keys[h]; ok {
+		held := p.keys[h]
+		if held == nil {
+			continue
+		}
+		i := slices.Index(held.tiers, tier)
+		if i < 0 {
+			continue
+		}
+		held.tiers = slices.Delete(held.tiers, i, i+1)
+		if len(held.tiers) == 0 {
 			delete(p.keys, h)
-			x.drop(key, pod)
+			x.drop(held.key, pod)
 		}
 	}
 }
@@ -146,21 +192,27 @@ func (x *KVIndex) Clear(pod string) {
 	if p == nil {
 		return
 	}
-	for _, key := range p.keys {
-		x.drop(key, pod)
+	for _, held := range p.keys {
+		x.drop(held.key, pod)
 	}
 	delete(x.pods, pod)
 }
 
-// observeSeq tracks a pod's event sequence numbers and reports a gap: a
-// missed BlockRemoved would leave a stale entry, so the caller clears the pod.
-func (x *KVIndex) observeSeq(pod string, seq uint64) (gap bool) {
+// observeSeq tracks a pod's event sequence numbers. It reports how many
+// messages were missed, or that the engine restarted (numbering went back).
+func (x *KVIndex) observeSeq(pod string, seq uint64) (missed uint64, restarted bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	p := x.pod(pod)
-	gap = p.seen && seq != p.lastSeq+1
+	if p.seen {
+		if seq <= p.lastSeq {
+			restarted = true
+		} else {
+			missed = seq - p.lastSeq - 1
+		}
+	}
 	p.lastSeq, p.seen = seq, true
-	return gap
+	return missed, restarted
 }
 
 // Reporting says whether the pod sends cache events (has a block size).
@@ -191,7 +243,7 @@ func (x *KVIndex) Match(tokens []uint32, lora string, pods []string) map[string]
 		}
 		key := chainRoot(lora)
 		for i := 0; (i+1)*bs <= len(tokens) && len(alive) > 0; i++ {
-			key = chainNext(key, tokens[i*bs:(i+1)*bs])
+			key = chainNext(key, tokens[i*bs:(i+1)*bs], "")
 			holders := x.blocks[key]
 			for n := range alive {
 				if _, ok := holders[n]; ok {

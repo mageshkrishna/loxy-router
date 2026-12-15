@@ -127,7 +127,7 @@ func TestProxyShallowQueueRejects(t *testing.T) {
 
 	store := NewStateStore()
 	store.Set("b", BackendState{ModelStatus: ModelWarm})
-	// Shallow queues: only a handful of waiters allowed before 503.
+	// Shallow queues: only a handful of waiters allowed before 429.
 	shallow := [numPriorities]int{PriorityInteractive: 5, PriorityBatch: 5, PriorityBackground: 5}
 	gate := NewGate(0, shallow)
 	gate.SetLimitFunc(pool.TotalConcurrency)
@@ -147,7 +147,7 @@ func TestProxyShallowQueueRejects(t *testing.T) {
 			switch rec.Code {
 			case http.StatusOK:
 				atomic.AddInt64(&ok, 1)
-			case http.StatusServiceUnavailable:
+			case http.StatusTooManyRequests:
 				atomic.AddInt64(&rejected, 1)
 			default:
 				atomic.AddInt64(&unexpected, 1)
@@ -157,7 +157,7 @@ func TestProxyShallowQueueRejects(t *testing.T) {
 	wg.Wait()
 
 	if unexpected != 0 {
-		t.Fatalf("unexpected (non-200, non-503) responses: %d", unexpected)
+		t.Fatalf("unexpected (non-200, non-429) responses: %d", unexpected)
 	}
 	if peak > backendCap {
 		t.Fatalf("per-backend hard cap breached under overload: peak = %d, cap = %d", peak, backendCap)
@@ -166,7 +166,7 @@ func TestProxyShallowQueueRejects(t *testing.T) {
 		t.Fatalf("every request must be accounted for: ok=%d + rejected=%d != total=%d", ok, rejected, total)
 	}
 	if rejected == 0 {
-		t.Fatal("a burst far exceeding capacity+queue must produce some 503 rejections")
+		t.Fatal("a burst far exceeding capacity+queue must produce some 429 rejections")
 	}
 	if got := pool.All()[0].Inflight(); got != 0 {
 		t.Fatalf("backend inflight must settle to 0 after drain, got %d", got)
