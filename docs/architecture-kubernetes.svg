@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title>LoxyRouter as the endpoint picker on Kubernetes</title>
+  <desc>A client calls the inference gateway. The gateway asks LoxyRouter which pod to use and sends the request to that pod itself. LoxyRouter watches the pods in the background and can share counts through Redis.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+  </defs>
+  <rect width="1200" height="800" rx="14" fill="#f6f8fb"/>
+  <text x="600" y="46" text-anchor="middle" font-size="30" font-weight="800" fill="#0f172a">Kubernetes: LoxyRouter tells the gateway which pod</text>
+  <text x="600" y="74" text-anchor="middle" font-size="17" fill="#475569">The gateway carries the traffic. LoxyRouter only chooses the pod.</text>
+
+  <rect x="180" y="98" width="996" height="612" rx="16" fill="#fbfdff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 5"/>
+  <text x="198" y="124" font-size="16" font-weight="700" fill="#64748b">Kubernetes cluster</text>
+
+  <rect x="24" y="180" width="126" height="96" rx="12" fill="#fff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="87" y="222" text-anchor="middle" font-size="20" font-weight="700" fill="#0f172a">Client</text>
+  <text x="87" y="248" text-anchor="middle" font-size="16" fill="#475569">OpenAI API</text>
+
+  <rect x="250" y="146" width="470" height="164" rx="12" fill="#fff8e6" stroke="#e2b84d" stroke-width="2"/>
+  <text x="270" y="178" font-size="20" font-weight="700" fill="#0f172a">Inference gateway</text>
+  <g font-size="16" fill="#334155"><text x="270" y="206">agentgateway, Envoy Gateway, kgateway, Istio</text><text x="270" y="232">Does TLS, login, rate limits</text><text x="270" y="258">HTTPRoute: which InferencePool</text><text x="270" y="284">InferencePool: which pods, and who picks</text></g>
+
+  <rect x="250" y="408" width="470" height="156" rx="12" fill="#eef4ff" stroke="#3b82f6" stroke-width="2.5"/>
+  <text x="270" y="440" font-size="20" font-weight="700" fill="#1e3a8a">LoxyRouter (endpoint picker)</text>
+  <g font-size="16" fill="#334155"><text x="270" y="468">Same picking rules as the single binary:</text><text x="270" y="492">conversation, LoRA, cached prompt, shortest wait</text></g>
+  <g font-size="16" font-weight="600" fill="#1e3a8a" text-anchor="middle">
+    <rect x="270" y="510" width="126" height="38" rx="8" fill="#fff" stroke="#8fb0e6"/><text x="333" y="535">replica 1</text>
+    <rect x="410" y="510" width="126" height="38" rx="8" fill="#fff" stroke="#8fb0e6"/><text x="473" y="535">replica 2</text>
+    <rect x="550" y="510" width="150" height="38" rx="8" fill="#fff" stroke="#8fb0e6" stroke-dasharray="5 4"/><text x="625" y="535">more (HPA)</text>
+  </g>
+
+  <rect x="250" y="620" width="220" height="72" rx="12" fill="#fff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="266" y="647" font-size="18" font-weight="700" fill="#0f172a">Redis</text><text x="266" y="673" font-size="16" fill="#475569">for 2 or more replicas</text>
+  <rect x="500" y="620" width="220" height="72" rx="12" fill="#fff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="516" y="647" font-size="18" font-weight="700" fill="#0f172a">Kubernetes API</text><text x="516" y="673" font-size="16" fill="#475569">which pods are ready</text>
+
+  <rect x="900" y="130" width="256" height="562" rx="14" fill="#effaf1" stroke="#93cf9f" stroke-width="2"/>
+  <text x="1028" y="162" text-anchor="middle" font-size="20" font-weight="800" fill="#14532d">vLLM pods</text>
+  <g fill="#fff" stroke="#86c995" stroke-width="1.5"><rect x="918" y="180" width="220" height="130" rx="10"/><rect x="918" y="328" width="220" height="130" rx="10"/><rect x="918" y="476" width="220" height="130" rx="10"/></g>
+  <g font-size="18" font-weight="700" fill="#0f172a"><text x="934" y="208">10.0.3.7:8000</text><text x="934" y="356">10.0.3.8:8000</text><text x="934" y="504">10.0.3.9:8000</text></g>
+  <g font-size="16" fill="#334155"><text x="934" y="236">cached: prompts A, C</text><text x="934" y="262">adapter: sql</text><text x="934" y="292" fill="#15803d" font-weight="600">chosen</text>
+    <text x="934" y="384">cached: prompts B, D</text><text x="934" y="410">adapter: finance</text><text x="934" y="440" fill="#15803d" font-weight="600">free</text>
+    <text x="934" y="532">cached: prompt E</text><text x="934" y="558">adapter: none</text><text x="934" y="588" fill="#b45309" font-weight="600">busy</text>
+    <text x="1028" y="636" text-anchor="middle" fill="#475569">Pods join and leave</text><text x="1028" y="658" text-anchor="middle" fill="#475569">without a restart</text></g>
+
+  <path d="M150,228 H246" stroke="#334155" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <path d="M420,310 V404" stroke="#2563eb" stroke-width="2.5" marker-end="url(#b)"/>
+  <path d="M550,408 V314" stroke="#2563eb" stroke-width="2.5" marker-end="url(#b)"/>
+  <path d="M720,228 H914" stroke="#334155" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <g font-size="16" font-weight="700"><text x="408" y="354" text-anchor="end" fill="#2563eb">1  Which pod?</text><text x="408" y="376" text-anchor="end" font-weight="400" fill="#475569">gRPC, port 9002</text>
+    <text x="562" y="354" fill="#2563eb">2  10.0.3.7:8000</text><text x="562" y="376" font-weight="400" fill="#475569">or 503 if none has room</text>
+    <text x="812" y="194" text-anchor="middle" fill="#334155">3  Request</text><text x="812" y="216" text-anchor="middle" font-weight="400" fill="#475569">and the answer</text></g>
+  <g fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="6 4"><path d="M896,486 H724" marker-end="url(#g)"/><path d="M360,564 V616" marker-end="url(#g)" marker-start="url(#g)"/><path d="M610,616 V568" marker-end="url(#g)"/></g>
+  <text x="810" y="452" text-anchor="middle" font-size="15" fill="#475569">load, memory,</text><text x="810" y="472" text-anchor="middle" font-size="15" fill="#475569">adapters, every 2 s</text>
+
+  <g font-size="16" fill="#334155"><path d="M190,754 H240" stroke="#334155" stroke-width="2.5" marker-end="url(#a)"/><text x="252" y="760">request and answer</text>
+    <path d="M460,754 H510" stroke="#2563eb" stroke-width="2.5" marker-end="url(#b)"/><text x="522" y="760">one question per request</text>
+    <path d="M770,754 H820" stroke="#64748b" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#g)"/><text x="832" y="760">in the background</text></g>
+</svg>

@@ -51,7 +51,8 @@ func estimateCost(body []byte, maxTokens int) float64 {
 // so it can be forwarded to a backend — and re-sent on a retry. r.Body is fully
 // consumed and closed; callers forward the returned bytes instead. It returns an
 // error if the body cannot be read fully (e.g. it exceeds a MaxBytesReader cap),
-// so the caller can reject oversized requests instead of buffering them.
+// so the caller can reject oversized requests instead of buffering them, or
+// errBadBody if it can't be checked for router-only fields.
 //
 // prefixBytes is how much of the prompt to fingerprint for prefix-cache routing;
 // 0 skips fingerprinting.
@@ -63,7 +64,9 @@ func classify(r *http.Request, prefixBytes int) (clientRequest, []byte, error) {
 		if err != nil {
 			return clientRequest{}, nil, err
 		}
-		body = b
+		if body, err = stripTransferFields(b, r.Header.Get("Content-Type")); err != nil {
+			return clientRequest{}, nil, err
+		}
 	}
 	req := classifyParts(r.Header.Get(headerPriority), r.Header.Get(headerConversationID), body, prefixBytes)
 	return req, body, nil

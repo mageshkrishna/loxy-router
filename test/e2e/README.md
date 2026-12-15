@@ -1,5 +1,9 @@
 # End-to-end test (kind + agentgateway, no GPU)
 
+Checks gateway mode on a real Kubernetes cluster on your machine. The model pods
+are simulated, so it tests routing and failures, not speed. How the setup works:
+[Kubernetes guide](../../docs/kubernetes.md).
+
 ```
 client ──► agentgateway ──"which pod?"──► LoxyRouter (endpoint picker, installed with the Helm chart)
                 └──────────────────────────► 3 × llm-d-inference-sim (fake vLLM with real /metrics)

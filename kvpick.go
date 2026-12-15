@@ -1,17 +1,31 @@
 package main
 
 import (
+	"bytes"
 	"log/slog"
 	"slices"
 )
 
+// hasExtraKeys reports whether the engine will key the request's blocks on more
+// than its tokens: media content or a cache salt. The index can't match those
+// blocks, so it must not conclude that nobody holds them. A quoted name in the
+// prompt text is escaped in JSON and doesn't match.
+func hasExtraKeys(body []byte) bool {
+	for _, k := range []string{`"image_url"`, `"image_embeds"`, `"video_url"`, `"audio_url"`, `"input_audio"`, `"cache_salt"`} {
+		if bytes.Contains(body, []byte(k)) {
+			return true
+		}
+	}
+	return false
+}
+
 // kvPick routes on the exact KV-cache index. It returns decided=false when it
-// has no opinion (feature off, no reporting pods, tokenization failed, or the
+// has no opinion (feature off, media or salted request, no reporting pods, tokenization failed, or the
 // best holder is too busy), letting the hash-based prefix step run. It returns
 // (nil, true) when every candidate reports events and none holds any of the
 // prompt: then the least-loaded pod is the right choice, not a hash owner.
 func (s *Scheduler) kvPick(req clientRequest, model string, candidates []*Backend) (b *Backend, decided bool) {
-	if s.kv == nil || s.tok == nil || len(req.body) == 0 {
+	if s.kv == nil || s.tok == nil || len(req.body) == 0 || hasExtraKeys(req.body) {
 		return nil, false
 	}
 	var reporting []*Backend

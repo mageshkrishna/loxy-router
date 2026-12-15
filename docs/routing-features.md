@@ -1,7 +1,21 @@
 # Advanced routing: exact KV cache, LoRA, tenants, prefill/decode
 
+> **Unreleased.** These features are in the source but not in v0.2.0. [How to get them](README.md#versions).
+
 Four features for fleets of vLLM servers. Each one is off or harmless by
 default and falls back to plain routing when the engine can't support it.
+
+**Which one do I need?**
+
+| Your problem | Feature |
+|---|---|
+| Cache hit rate is low although prompts repeat, with several GPUs under pressure | Exact KV-cache routing |
+| Many adapters on one base model, and requests wait for adapter swaps | LoRA-aware routing |
+| One team's jobs make everyone else wait | Tenant fairness |
+| Running answers stutter whenever a long prompt arrives | Prefill/decode split |
+
+**Some words.** *KV cache*: the server's stored work on a prompt, kept in GPU memory in *blocks* of 16 tokens.
+*Prefill*: reading the prompt. *Decode*: writing the answer. *TTFT*: time to first token. *LoRA adapter*: a small add-on that specialises a base model.
 
 | Feature | Turn on | Falls back to |
 |---|---|---|
@@ -47,10 +61,17 @@ root. vLLM's own hash is kept only to link an event to its parent block and to
 apply removals.
 
 **Correctness rules.**
-- A gap in an event stream's sequence numbers means events were missed, so
-  that server's view is dropped and rebuilt from new events.
-- A reconnect also starts that server from empty. A stale entry is worse than
-  a missing one.
+- A small gap in an event stream's sequence numbers (up to 256 messages) keeps
+  the rest of that server's view. vLLM announces a block only when it stores
+  it, so after a reset a popular prompt that stays cached would be invisible
+  until it is evicted. The cost is a possible stale entry: one slower request.
+- A larger gap, or numbering that goes back (the engine restarted), empties that
+  server's view.
+- A block can have copies, for example on the GPU and in CPU memory. It counts
+  as gone when the last copy is.
+- Requests with images, audio, video or a `cache_salt` use hash-based prefix
+  routing. vLLM keys those blocks on more than their tokens, so the index can't
+  match them.
 - `AllBlocksCleared` (for example from `/reset_prefix_cache`) empties the
   server.
 - A block whose parent was never seen is ignored rather than guessed.
@@ -109,7 +130,7 @@ one adapter (100%).
 ## Tenant fairness
 
 Without fairness one team's batch job fills the queue, and everyone else waits
-behind it in FIFO order. LoxyRouter's admission gate now does **weighted fair
+behind it in FIFO order. LoxyRouter's admission gate does **weighted fair
 queuing** within each priority:
 
 - Each request gets a virtual finish tag:
@@ -177,6 +198,9 @@ vllm serve MODEL --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role"
 Limits:
 - Proxy mode with static backends only. Discovered pods have no role yet.
 - One prefill call per request. Decode retries don't re-run prefill.
+- `kv_transfer_params` and similar fields (`bootstrap_host`, ...) tell an engine
+  which host to pull KV cache from, so LoxyRouter removes them from client
+  requests. In endpoint-picker mode such requests get a 400.
 
 ## Testing locally without a GPU
 

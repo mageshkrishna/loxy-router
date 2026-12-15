@@ -1,74 +1,84 @@
-# LoxyRouter vs. the alternatives — an honest guide
+# Comparison
 
-Every tool below is good at what it was built for. This page exists because
-"ollama load balancer" returns five different categories of software, and
-picking the wrong one costs you either an afternoon or a 70-second model
-reload on every other request. Short version: **match the tool to your
-topology**, then to your features.
+Many tools sit between an app and an LLM. They solve different problems, so the first question isn't "which is best" but
+"**what is my problem?**"
+
+| Your problem | Use |
+|---|---|
+| I have one GPU and many models | **llama-swap** |
+| I need OpenAI, Anthropic and others behind one API, with budgets and keys | **LiteLLM** |
+| I have many kinds of local servers (LM Studio, llama.cpp, SGLang, ...) and want failover | **Olla** |
+| I have identical servers with one model, and short prompts that differ | **nginx** or **HAProxy** |
+| I have several Ollama or vLLM servers, and slow model loads or long shared prompts hurt | **LoxyRouter** |
+| My servers are on networks that can't reach each other | **OpenZiti llm-gateway** |
+| I run a large vLLM fleet on Kubernetes | **llm-d Router** or **vLLM production-stack** |
+
+*Checked on 2026-12-15 against each project's README, documentation and, for Olla, llm-d and production-stack, parts of the source.
+Projects move fast. If something is wrong, please [open an issue](https://github.com/mageshkrishna/loxy-router/issues).*
+
+## On your own machines
 
 | | nginx / HAProxy | [llama-swap](https://github.com/mostlygeek/llama-swap) | [Olla](https://github.com/thushan/olla) | [LiteLLM](https://github.com/BerriAI/litellm) | [OpenZiti llm-gateway](https://github.com/openziti/llm-gateway) | LoxyRouter |
 |---|---|---|---|---|---|---|
-| Built for | generic HTTP balancing | **one machine**, many models: spawns/swaps the inference process on demand | proxying + failover across local inference backends | unified API over 100+ cloud & local providers; keys, budgets, quotas | weighted round-robin + semantic routing across Ollama; optionally routes to OpenAI/Anthropic | **N instances**, many models: route to where the model is already loaded |
-| Knows what's in VRAM | no | yes (it loaded it) | no | no | no | **yes** — polls `/api/ps` (Ollama) and `/metrics` (vLLM) |
-| Avoids cold loads across instances | no — scatters requests, forces reloads | n/a (single host) | no — balances by priority / round-robin / least-connections | no | no — weighted round-robin does not check warmth | **yes** — warmth-aware scoring; cold-routes only when the swap is provably cheaper than the warm queue |
-| VRAM-overload protection | no | TTL-based unload | no | no | no | guard: fast 503 *before* the backend OOMs |
-| Routing signal | connections / requests | requested model name | health + connection counts | provider config, cost rules, fallbacks | weights + model name prefix + semantic content | warmth + measured decode ms/token + live queue depth |
-| Semantic routing (route by request content) | no | no | no | no | **yes** — configurable rules per task type | no |
-| Multi-turn KV-cache affinity | cookie/IP hash (model-blind) | n/a | no | no | no | yes — `X-Conversation-Id` pins to the backend holding the cache |
-| Weighted backends | yes (nginx upstream) | n/a | no | no | **yes** | no — warmth score replaces static weights |
-| Manages backend processes | no | **yes** — starts/stops them for you | no | no | no | no — backends run however you run them |
-| Backends | anything HTTP | any local OpenAI/Anthropic-compatible server it can spawn | Ollama, llama.cpp, vLLM, LM Studio, SGLang, more | 100+ incl. OpenAI/Anthropic/Bedrock + local | Ollama + OpenAI + Anthropic | Ollama, vLLM (generic OpenAI type planned) |
-| Cloud providers / virtual API keys / spend tracking | no | no | no | **yes** — its home turf | partial — routes to OpenAI/Anthropic, no key management | no, deliberately |
-| Zero-trust networking (no open ports) | no | no | no | no | **yes** — via zrok/OpenZiti | no |
-| Runtime | C, battle-tested | one Go binary | one Go binary | Python + optional Postgres/Redis | one Go binary | one Go binary, in-memory state |
-| Horizontal scaling of the proxy itself | yes | single instance | yes | yes (with DB) | single instance | **single instance for now** |
+| **Made for** | Any HTTP traffic | Many models on one machine | Reliable access to many kinds of local servers | One API for 100+ providers | Reaching models across networks | Choosing the fastest of your GPUs |
+| **Picks a server by** | Connections, round-robin, hash | Model name | Priority, least connections or round-robin | Your rules: load, latency, cost and others | Weighted round-robin | Loaded model, cached prompt, measured speed, load |
+| **Knows which models are in GPU memory** | no | yes, it starts them | not used for balancing | no | no | **yes** |
+| **Same conversation, same server** | by cookie or IP | – | yes (off by default) | depends on setup | no | yes |
+| **Same prompt start, same server** | no | – | yes, as a session key (off by default) | depends on setup | no | yes (on by default), with a limit when busy |
+| **Guards GPU memory** | no | unloads models after a time | no | no | no | yes |
+| **Queue with priorities** | no | – | not found | yes | no | yes |
+| **Circuit breaker** | basic | – | yes | yes | passive failover | yes ([unreleased](README.md#versions)) |
+| **Starts and stops model servers** | no | **yes** | no | no | no | no |
+| **Model servers** | any | any it can start | **14 kinds** | **100+ providers** | OpenAI-compatible, OpenAI, Anthropic | Ollama, vLLM |
+| **Merged model list** | no | yes | **yes** | **yes** | **yes** | [**no**](limits.md#model-lists-come-from-one-server) |
+| **API translation** | no | no | Anthropic ↔ OpenAI | **many formats** | Anthropic ↔ OpenAI | no |
+| **Web dashboard** | no | yes | yes | yes | no | no |
+| **Keys, budgets, spending** | no | keys | no | **yes** | no | keys only |
+| **Written in** | C | Go, one binary | Go, one binary | Python, Postgres for some features | Go, one binary | Go, one binary |
 
-## Which one should you run?
+"Not found" means that we looked and didn't see it, not that it can't exist.
 
-**One inference box, you want many models on limited VRAM** →
-**llama-swap.** It supervises the backend process itself, loading and
-unloading models on demand with TTLs. LoxyRouter does not manage processes;
-on a single instance there is nothing for it to route around.
+### What this means
 
-**One box, multiple GPUs, and Ollama only uses one of them** → this is
-[ollama#9054](https://github.com/ollama/ollama/issues/9054), and the
-maintainers' recommended fix is one Ollama server per GPU with a routing
-proxy in front. That proxy is LoxyRouter's home turf — a model-unaware
-proxy in that position causes the constant-reload thrash. Ready-to-run
-setup: [`examples/multi-gpu-ollama`](../examples/multi-gpu-ollama).
+**LoxyRouter or Olla?** They are the closest. Olla supports far more servers, merges model lists, and has a dashboard,
+more documentation and more users. LoxyRouter looks deeper into fewer servers: which model is in memory, how fast each GPU
+really is, how full the cache is. If models are always loaded and prompts are short, that depth brings you little, and Olla is the safer choice.
+We have **not** benchmarked the two against each other.
 
-**Several machines/instances serving one identical, always-loaded model** →
-**nginx/HAProxy is fine**, honestly. Every backend is always warm, so
-warmth-awareness buys you nothing. (Mind SSE buffering and use
-`least_conn`.) You'd still get the VRAM guard, hard concurrency caps, and
-per-token metrics from LoxyRouter, but you don't *need* it.
+**LoxyRouter or nginx?** With one model that is always loaded and short prompts, nginx is enough (turn off buffering for streaming). Once
+servers hold different models, nginx sends requests to servers that must load first. That took 70 s instead of 1 s in [our test](benchmarks.md).
 
-**Several instances, more models than fit everywhere at once** →
-**LoxyRouter.** This is the case it was built for: the cost of a wrong
-routing decision is a 25–120 s reload (we measured 70 s truly cold for
-qwen3:32b on an A40), and connection-counting balancers make that wrong
-decision constantly.
+**LoxyRouter or llama-swap?** One machine: llama-swap. Several machines: LoxyRouter. You can also combine ideas: llama-swap manages processes, which LoxyRouter never does.
 
-**You need cloud providers, API-key management, budgets, or
-provider-format translation** → **LiteLLM.** That's a gateway problem, not
-a placement problem. (They compose: clients → LiteLLM → LoxyRouter → your
-local backends, if you want both.)
+**LoxyRouter or LiteLLM?** Often both: apps → LiteLLM → LoxyRouter → GPUs. [Setup](../INTEGRATIONS.md#litellm).
 
-**You want failover and a unified model registry across mixed local
-backends, and cold loads aren't your bottleneck** → **Olla.** Broader
-backend support than LoxyRouter today (llama.cpp, LM Studio, SGLang); its
-balancing strategies are priority/round-robin/least-connections rather
-than model-warmth-based.
+## On Kubernetes
 
-**You want semantic routing ("coding tasks → Claude, general → llama3") or need to reach Ollama instances on different networks without opening ports** → **OpenZiti llm-gateway.** It routes by request content and supports zero-trust overlay networking via zrok. It does not check VRAM warmth — if cold loads are your bottleneck, weighted round-robin will still hit cold backends.
+Here LoxyRouter works as an endpoint picker for a gateway ([unreleased](README.md#versions)).
 
-## What LoxyRouter deliberately doesn't do
+| | [llm-d Router](https://github.com/llm-d/llm-d-router) | [vLLM production-stack](https://github.com/vllm-project/production-stack) | LoxyRouter |
+|---|---|---|---|
+| **What it is** | The main endpoint picker, with Envoy | A full vLLM stack with its own router | A small picker and proxy |
+| **Prompt cache routing** | yes, estimated and exact | yes, several methods | yes, estimated and exact (experimental) |
+| **LoRA routing** | yes | not checked | yes |
+| **Prefill/decode split** | yes, also a separate encode step | yes | proxy mode only, never run on real GPUs |
+| **Queue, priorities, fairness in gateway mode** | **yes** | – | **no** |
+| **Predicts latency** | **yes** | not found | simple estimate |
+| **Several replicas** | yes | not checked | yes, with Redis |
+| **Extend it** | Many plugins, by config | Choose an algorithm | One Go interface |
+| **Ollama** | not its focus | no | **yes** |
+| **Outside Kubernetes** | not its focus | not its focus | **yes, same binary** |
+| **Maturity** | Large team | Large community | One developer, tested with simulated pods |
 
-- **Cloud fallback, virtual keys, multi-tenancy** — LiteLLM's lane.
-- **Kubernetes-native distributed scheduling** — llm-d / vLLM
-  production-stack's lane.
-- **Spawning or supervising backends** — llama-swap's lane. LoxyRouter
-  assumes your backends are already running and routes between them.
-- **Request/response rewriting** — bodies pass through untouched, always.
+**For a serious vLLM fleet on Kubernetes, start with llm-d.** LoxyRouter makes sense there if you want something small
+enough to read in an afternoon, the same router on a laptop and in the cluster, or Ollama.
 
-If this page misrepresents any tool, [open an issue](https://github.com/mageshkrishna/loxy-router/issues) — it's meant to be the page we'd want to find when evaluating.
+**agentgateway, Envoy Gateway, kgateway and Istio aren't competitors.** They are the front door, and LoxyRouter is the part that answers "which pod?".
+
+## Where LoxyRouter is weak
+
+- Only Ollama and vLLM.
+- Model lists of several servers aren't merged.
+- No dashboard, no API translation, no TLS.
+- Small project with one maintainer and few users.
+- Its newest features have little or no testing on real GPUs. [What is proven](limits.md#what-is-proven-and-what-isnt).

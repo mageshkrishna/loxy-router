@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -149,6 +150,11 @@ func (e *EndpointPicker) Process(srv extprocv3.ExternalProcessor_ProcessServer) 
 				continue
 			}
 
+			// The gateway already announced this body's length, so a body with
+			// router-only fields is refused rather than rewritten.
+			if clean, err := stripTransferFields(body, headers["content-type"]); err != nil || !bytes.Equal(clean, body) {
+				return sendReject(srv, &eppReject{400, "invalid JSON body or router-only field (kv_transfer_params)"})
+			}
 			if picked == nil {
 				p, rerr := e.pick(headers, body, subset, hasSubset)
 				if rerr != nil {

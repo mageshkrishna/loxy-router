@@ -1,129 +1,101 @@
-# LoxyRouter use cases
+# Use cases
 
-Practical guide: "I have X setup — does LoxyRouter help?"
+Find your setup. Each one says what you gain, how to configure it, and what to watch out for.
 
----
+| Setup | Does it help? |
+|---|---|
+| [Several machines, large models](#several-machines-large-models) | **A lot** |
+| [One machine, several GPUs with Ollama](#one-machine-several-gpus-with-ollama) | **A lot** |
+| [Agents or RAG with long shared prompts](#agents-or-rag-with-long-shared-prompts) | **A lot**, if the prompts don't all fit in one GPU's cache |
+| [Chat app](#chat-app) | Yes |
+| [Live users and batch jobs together](#live-users-and-batch-jobs-together) | Yes |
+| [Ollama and vLLM mixed](#ollama-and-vllm-mixed) | Yes, with care |
+| [Many LoRA adapters](#many-lora-adapters) | For most requests. The slowest got slower |
+| [vLLM on Kubernetes](#vllm-on-kubernetes) | Yes, but compare with llm-d |
+| One GPU, or one always-loaded model with short prompts | [Hardly](#when-you-dont-need-it) |
 
-## Use cases solved today
+## Several machines, large models
 
-### 1. Multiple machines, large models, you want warm hits
+**Problem.** Not every model fits on every machine. A normal load balancer sends requests to machines where the model isn't loaded, and each time you wait 25–120 s.
 
-**Setup:** 2–N machines each running Ollama or vLLM. Models are large (7B+). Not every model fits on every machine simultaneously.
+**What you get.** Requests go where the model already is. If it is loaded nowhere, the server with the most free memory is preferred. If the right server is overloaded, loading elsewhere is considered.
 
-**Problem:** A naive load balancer (nginx, round-robin) doesn't know which machine has the model loaded. Requests hit cold backends and wait 25–120 s for the model to load into VRAM.
+```yaml
+backends:
+  - {name: box-1, url: "http://10.0.0.1:11434", vram_total_mb: 49152}
+  - {name: box-2, url: "http://10.0.0.2:11434", vram_total_mb: 49152}
+```
 
-**What LoxyRouter does:** Polls each backend every few seconds. When a request comes in for `qwen3:32b`, it routes to the machine that already has it warm. If none are warm, it picks the machine with the most free VRAM — least likely to evict something else.
+**Measured** (qwen3:32b, A40): 70 s cold, about 1 s loaded.
 
-**Measured result (qwen3:32b on NVIDIA A40):** truly cold = 70 s, warm hit = ~1 s, warm failover = 2.9 s.
+**Watch out.** Without `vram_total_mb`, memory isn't considered.
 
----
+## One machine, several GPUs with Ollama
 
-### 2. One box, multiple GPUs, Ollama only uses one of them
+**Problem.** Ollama doesn't load the same model twice, even with idle GPUs ([ollama#9054](https://github.com/ollama/ollama/issues/9054)).
 
-**Setup:** A single machine with 2–4 GPUs. Ollama by default runs on one GPU.
+**What you get.** Run one Ollama per GPU and let LoxyRouter spread requests. Ready-made: [`examples/multi-gpu-ollama`](../examples/multi-gpu-ollama).
 
-**Problem:** Ollama does not natively distribute one model across multiple GPUs for most models. The standard workaround (from the Ollama maintainers in [#9054](https://github.com/ollama/ollama/issues/9054)) is to run one Ollama server per GPU with a routing proxy in front. A model-unaware proxy causes constant cold reloads.
+## Agents or RAG with long shared prompts
 
-**What LoxyRouter does:** Acts as that routing proxy. Routes each request to the GPU that already has the model warm. Copy-paste setup: [`examples/multi-gpu-ollama`](../examples/multi-gpu-ollama).
+**Problem.** Each agent has a long system prompt. Every GPU tries to cache all of them, they don't fit, and they are read again and again.
 
----
+**What you get.** Each prompt gets its "home" GPU. Nothing to configure.
 
-### 3. vLLM fleet, burst traffic, newly scaled pods sitting idle
+**Measured** (12 agents with 6k tokens each, 2× L4): cache hits from 71% to 91%, first token 54% faster on the server, 31% more requests per second.
 
-**Setup:** Multiple vLLM instances. Burst traffic overwhelms some instances while others are underloaded or newly started.
+**Watch out.** If all prompts fit into every GPU's cache, the gain is small (88% to 92% hits). For RAG, put the fixed part first and the retrieved documents after it.
 
-**Problem:** Standard round-robin routes new requests to hot pods (already backlogged) because it doesn't read vLLM's queue depth.
+## Chat app
 
-**What LoxyRouter does:** Reads `num_requests_waiting` and `num_requests_running` from vLLM's `/metrics` endpoint. Routes new requests to the least-loaded instance.
+**Problem.** If turn 2 lands on another GPU, the whole conversation is read again.
 
-**Honest limitation:** LoxyRouter routes *incoming* requests only — it cannot move requests already queued on a hot pod. Also requires static backend config (see [not yet solved](#not-yet-solved)).
+**What you get.** Send `X-Conversation-Id` and all turns go to one server. Without the header, prompt routing often does the same.
 
----
+## Live users and batch jobs together
 
-### 4. Mixed Ollama + vLLM fleet
+**Problem.** A nightly job fills the queue, and people wait.
 
-**Setup:** Some backends run Ollama, others run vLLM. You want a single endpoint.
+**What you get.** When all servers are full, `X-Priority: interactive` goes before `batch` and `background`. With `X-Tenant` ([unreleased](README.md#versions)), teams share fairly within a priority.
 
-**What LoxyRouter does:** Handles both. Set `type: vllm` for vLLM backends, omit or set `type: ollama` for Ollama. Each backend is polled differently — Ollama via `/api/ps`, vLLM via `/metrics` + `/v1/models`.
+**Watch out.** Running requests aren't interrupted, so a long batch answer keeps its slot until it finishes. To always keep slots free for people, limit the batch tenant with `max_inflight`.
 
----
+## Ollama and vLLM mixed
 
-### 5. Multi-turn conversations — keep KV cache on the same backend
+```yaml
+backends:
+  - {name: small, url: "http://10.0.0.1:11434", type: ollama, models: ["llama3.2:1b"]}
+  - {name: big, url: "http://10.0.0.2:8000", type: vllm, models: [qwen3-32b]}
+```
 
-**Setup:** A chat application where each conversation spans multiple requests. LLMs cache conversation context (KV cache) in VRAM. Re-routing mid-conversation means the new backend recomputes the full context from scratch.
+**Watch out.** Use the OpenAI paths (`/v1/...`), since vLLM doesn't have `/api/...`. Always list the models of vLLM. With such lists,
+[`GET /v1/models` doesn't work](limits.md#model-lists-come-from-one-server).
 
-**What LoxyRouter does:** Pass `X-Conversation-Id: <id>` on each request. LoxyRouter pins subsequent requests in the same conversation to the backend that handled the first one.
+## Many LoRA adapters
 
----
+**Problem.** A vLLM server can run only `--max-loras` adapters at once. Mixing adapters means waiting for a swap.
 
-### 6. VRAM overload protection
+**What you get** ([unreleased](README.md#versions)). Requests go where the adapter is already loaded.
 
-**Setup:** Any fleet where a backend could OOM if too many large requests land on it simultaneously.
+**Measured** (2 adapters, 2× L4): the median first token was 4–5 times faster. The slowest 5% got **slower** and total throughput stayed the same. [Details](benchmarks.md#lora-adapter-affinity).
 
-**What LoxyRouter does:** Tracks live VRAM usage per backend. Rejects requests with a fast 503 *before* the backend OOMs, rather than letting the backend crash and take down ongoing requests with it.
+## vLLM on Kubernetes
 
----
+**What you get** ([unreleased](README.md#versions)). LoxyRouter tells your inference gateway which pod to use, and follows pods as they come and go. [Guide](kubernetes.md).
 
-## Use cases not yet solved
+**Watch out.** Tested with simulated pods. For a large fleet, look at [llm-d](comparison.md#on-kubernetes) first.
 
-These are real problems LoxyRouter does not cover today. They are on the roadmap — knowing which gaps matter most shapes what gets built next. [Open an issue](https://github.com/mageshkrishna/loxy-router/issues) if one of these is blocking you.
+## When you don't need it
 
----
+- **One GPU.** There is nothing to choose.
+- **One model, always loaded everywhere, short prompts.** Every server is equally good, so nginx does the job.
+- **Cloud models only.** LoxyRouter works with your own servers.
 
-### Dynamic backend discovery (Kubernetes autoscaling)
+## Not possible today
 
-**The ask:** You use Kubernetes and your vLLM or Ollama pods scale up and down automatically. You want LoxyRouter to discover new pods without manual config updates.
-
-**Why it's not solved yet:** LoxyRouter requires static backend config. When a new pod spins up, it doesn't appear in the routing pool until you edit the config and restart.
-
-**What it would take:** Watch a Kubernetes Service or DNS name; auto-register pods as they become Ready, auto-remove them when they terminate.
-
----
-
-### Generic OpenAI-compatible backends (llama.cpp, LM Studio, Koboldcpp)
-
-**The ask:** You run a backend that speaks the OpenAI `/v1/chat/completions` API but is not Ollama or vLLM. You want LoxyRouter in front of it.
-
-**Why it's not solved yet:** LoxyRouter polls Ollama-specific (`/api/ps`) or vLLM-specific (`/metrics`) endpoints for warmth and VRAM data. A generic backend type with no warmth data would fall back to load-only routing.
-
-**What it would take:** A third backend type that uses `/v1/models` for model discovery and falls back gracefully when no warmth signal exists.
-
----
-
-### Semantic routing (route by request content)
-
-**The ask:** "Coding questions go to the code model, general questions go to the small fast model, anything about legal goes to the big accurate model" — routing decisions based on what the user is asking, not just which model they named.
-
-**Why it's not solved yet:** LoxyRouter routes by model name and backend state (warmth, VRAM, load). It does not inspect request content. [OpenZiti llm-gateway](https://github.com/openziti/llm-gateway) already does this if you need it today.
-
-**What it would take:** A configurable rules engine that classifies request content and rewrites the target model before the warmth-routing step.
-
----
-
-### Request rebalancing (drain a hot pod's existing queue)
-
-**The ask:** A pod is overloaded with 20 queued requests. A new pod is idle. Move some of the queued requests to the new pod.
-
-**Why it's not solved yet:** LoxyRouter routes *incoming* requests at dispatch time. Once a request is queued inside a backend, LoxyRouter has no visibility into it and no mechanism to cancel and re-route it.
-
-**What it would take:** The backend would need to support request cancellation and re-injection. vLLM has some preemption support; Ollama does not.
-
----
-
-### Horizontal proxy scaling
-
-**The ask:** The proxy itself is your bottleneck. You want to run multiple LoxyRouter instances behind a load balancer.
-
-**Why it's not solved yet:** LoxyRouter holds all state (EWMA latency, inflight counts, conversation affinity) in memory in a single process. Two instances would have inconsistent views of backend state.
-
-**What it would take:** A shared state store (Redis or similar) to synchronize backend state across instances.
-
----
-
-### Zero-trust networking (reach backends without open ports)
-
-**The ask:** Your Ollama instances are on different private networks or machines you don't control. You want to connect them without opening firewall ports or setting up a VPN.
-
-**Why it's not solved yet:** LoxyRouter connects to backends over plain HTTP. It assumes direct network reachability. [OpenZiti llm-gateway](https://github.com/openziti/llm-gateway) supports this today via zrok.
-
-**What it would take:** Integration with an overlay networking layer (WireGuard, Tailscale, OpenZiti, etc.) for backend connections.
+| You want | Status |
+|---|---|
+| llama.cpp, LM Studio, SGLang | Not supported. [Roadmap](roadmap.md). Olla does this now |
+| Move waiting requests from a busy GPU to a free one | Not possible once the model server has them |
+| Choose the model from the question | Not planned. LiteLLM and OpenZiti llm-gateway can |
+| Servers behind NAT | Use Tailscale, WireGuard or OpenZiti, and give LoxyRouter those addresses |

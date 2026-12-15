@@ -40,6 +40,8 @@ type Backend struct {
 	perTokenMs     atomic.Int64   // EWMA of per-token latency (ms/token) — size-independent speed
 	autoConcurrent atomic.Int64   // computed by scraper from free VRAM / kv-cache estimate
 	mu             sync.RWMutex
+
+	breaker breaker // trips when requests keep failing while health checks pass
 }
 
 func (b *Backend) Status() BackendStatus {
@@ -324,17 +326,52 @@ func (p *BackendPool) Available(model string) []*Backend {
 // AvailableFor is Available for one phase of a request: "prefill" selects
 // prefill backends; "" or "decode" selects backends that generate (anything
 // but prefill-only).
+//
+// Backends with a tripped breaker are left out, unless every match has tripped:
+// then they all stay in, since trying one beats refusing the request.
 func (p *BackendPool) AvailableFor(model, phase string) []*Backend {
-	var out []*Backend
+	var out, tripped []*Backend
+	anyReady := false
 	for _, b := range p.All() {
 		if (phase == RolePrefill) != (b.Role == RolePrefill) {
 			continue
 		}
-		if b.Status() == StatusUp && b.supportsModel(model) && b.hasCapacity() {
+		if b.Status() != StatusUp || !b.supportsModel(model) {
+			continue
+		}
+		ready := b.breaker.ready()
+		anyReady = anyReady || ready
+		switch {
+		case !b.hasCapacity():
+		case ready:
 			out = append(out, b)
+		default:
+			tripped = append(tripped, b)
 		}
 	}
+	if !anyReady {
+		return tripped
+	}
 	return out
+}
+
+// serving returns the backends whose capacity counts: UP and not tripped, or
+// all that are UP if every one has tripped (as in AvailableFor).
+func (p *BackendPool) serving() []*Backend {
+	var up, ready []*Backend
+	for _, b := range p.All() {
+		if b.Status() != StatusUp {
+			continue
+		}
+		up = append(up, b)
+		if b.breaker.ready() {
+			ready = append(ready, b)
+		}
+	}
+	if len(ready) > 0 {
+		return ready
+	}
+	return up
 }
 
 // All returns a snapshot of the current backends, safe to range over while
@@ -361,10 +398,8 @@ func (p *BackendPool) LocalConcurrency() int {
 		return 0
 	}
 	var remote int64
-	for _, b := range p.All() {
-		if b.Status() == StatusUp {
-			remote += b.RemoteInflight()
-		}
+	for _, b := range p.serving() {
+		remote += b.RemoteInflight()
 	}
 	return max(total-int(remote), 1)
 }
@@ -376,10 +411,7 @@ func (p *BackendPool) LocalConcurrency() int {
 // unlimited (effective limit 0), the total is unlimited and 0 is returned.
 func (p *BackendPool) TotalConcurrency() int {
 	total := 0
-	for _, b := range p.All() {
-		if b.Status() != StatusUp {
-			continue
-		}
+	for _, b := range p.serving() {
 		limit := b.effectiveConcurrent()
 		if limit <= 0 {
 			return 0 // an unlimited backend makes the whole system unlimited

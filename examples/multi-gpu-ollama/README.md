@@ -18,7 +18,7 @@ you the moment your setup grows:
 | Routing signal | open connections | which backend has the model **loaded in VRAM** (`/api/ps`), live queue depth, measured per-token speed |
 | Multiple models | scatters them — every misroute forces a 25–120s model reload | pins each model where it's warm |
 | SSE streaming | buffers by default (breaks token streaming until configured) | streams through untouched |
-| VRAM exhaustion | routes into it | 503s before the backend OOMs |
+| VRAM exhaustion | routes into it | 503s before the backend OOMs (set `vram_total_mb` per backend) |
 | Concurrency cap | `max_conns` (best-effort) | atomic reservation (hard ceiling) |
 | Priorities | — | `interactive` > `batch` > `background` via `X-Priority` |
 
@@ -55,6 +55,12 @@ Verify routing state — each backend, its loaded models, and live load:
 curl localhost:11434/status
 ```
 
+## Using it with Open WebUI
+
+Leave `models:` unset, as in `loxyrouter.yaml`. All instances share one model
+store, so each of them returns the same model list. If you set `models:` on every
+backend, model lists stop working ([why](../../docs/limits.md#model-lists-come-from-one-server)).
+
 ## Adapting
 
 - **Fewer/more GPUs:** add or remove `ollama-N` services (bump `device_ids`)
@@ -64,3 +70,6 @@ curl localhost:11434/status
   latency cost) until the GPU saturates — see the benchmarks in ollama#9054.
 - **Multiple models:** list them in `models:` per backend to partition GPUs by
   model class, or leave `models` unset and let warmth-aware routing place them.
+- **Memory guard:** add `vram_total_mb` (for example 24576) to each backend.
+
+Problems? See [Troubleshooting](../../docs/troubleshooting.md).

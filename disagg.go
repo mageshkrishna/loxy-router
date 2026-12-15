@@ -108,7 +108,7 @@ func (p *Proxy) prefill(r *http.Request, req clientRequest, body []byte) (out []
 			slot.Release()
 			return nil, berr
 		}
-		resp, ferr := p.forward(r, b, pbody)
+		resp, at, ferr := p.send(r, b, pbody)
 		if ferr != nil {
 			slot.Release()
 			err = ferr
@@ -120,6 +120,15 @@ func (p *Proxy) prefill(r *http.Request, req clientRequest, body []byte) (out []
 		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		slot.Release()
+		switch {
+		case r.Context().Err() != nil:
+			at.abandon()
+			return nil, r.Context().Err()
+		case rerr != nil:
+			at.fail()
+		default:
+			at.succeed()
+		}
 		p.metrics.IncRequest(b.Name, resp.StatusCode)
 		if rerr != nil || resp.StatusCode != http.StatusOK {
 			err = fmt.Errorf("prefill on %s: HTTP %d %v", b.Name, resp.StatusCode, rerr)

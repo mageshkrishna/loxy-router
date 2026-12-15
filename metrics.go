@@ -94,6 +94,16 @@ func metricsHandler(pool *BackendPool, store *StateStore, gate *Gate, metrics *M
 			fmt.Fprintf(&b, "scheduler_backend_up{backend=%q} %d\n", backend.Name, val)
 		}
 
+		b.WriteString("# HELP scheduler_backend_tripped 1 while the backend is out of rotation because requests to it kept failing\n")
+		b.WriteString("# TYPE scheduler_backend_tripped gauge\n")
+		for _, backend := range pool.All() {
+			val := 0
+			if !backend.breaker.ready() {
+				val = 1
+			}
+			fmt.Fprintf(&b, "scheduler_backend_tripped{backend=%q} %d\n", backend.Name, val)
+		}
+
 		b.WriteString("# HELP scheduler_backend_inflight In-flight requests per backend\n")
 		b.WriteString("# TYPE scheduler_backend_inflight gauge\n")
 		for _, backend := range pool.All() {

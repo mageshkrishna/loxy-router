@@ -19,6 +19,10 @@ const (
 	tlsHandshakeTimeout = 10 * time.Second
 	// idleConnTimeout closes pooled keep-alive connections after inactivity.
 	idleConnTimeout = 90 * time.Second
+	// defaultStreamIdle bounds the silence between two reads of a response. The
+	// wait for the first token counts (engines often send headers as soon as
+	// they queue a request), so it is generous.
+	defaultStreamIdle = 5 * time.Minute
 )
 
 type Proxy struct {
@@ -29,6 +33,8 @@ type Proxy struct {
 
 	tenantHeader string // request header naming the tenant, for fair queuing
 	disagg       bool   // some backends have role prefill: run two-phase requests
+
+	streamIdle time.Duration // longest silence allowed inside a response; <= 0 = no limit
 }
 
 func NewProxy(sched *Scheduler, gate *Gate, metrics *Metrics, responseHeaderTimeout time.Duration) *Proxy {
@@ -37,11 +43,13 @@ func NewProxy(sched *Scheduler, gate *Gate, metrics *Metrics, responseHeaderTime
 		gate:         gate,
 		metrics:      metrics,
 		tenantHeader: TenantConfig{}.header(),
+		streamIdle:   defaultStreamIdle,
 		// No overall client timeout: a streaming LLM response runs for minutes and
 		// a total deadline would truncate it. Instead bound the points where a dead
 		// or wedged backend would otherwise pin a request goroutine forever —
 		// connect, TLS, and the wait for response headers — while leaving an
-		// established token stream free to run as long as it needs.
+		// established token stream free to run as long as it needs (a stream that
+		// goes silent is caught by streamIdle).
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
@@ -62,6 +70,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Cap the body before buffering it so an oversized request can't OOM us.
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	req, body, err := classify(r, p.sched.prefixBytes())
+	if errors.Is(err, errBadBody) {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		slog.Warn("rejected oversized/unreadable body", "path", r.URL.Path, "err", err.Error())
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
@@ -72,10 +84,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Pass the request context so a client disconnect frees the queued slot.
 	// Within a priority, tenants share slots by weight (fair queuing).
 	req.tenant = tenantOf(r.Header.Get(p.tenantHeader))
-	if !p.gate.AcquireFor(req.priority, req.tenant, req.cost, r.Context()) {
-		slog.Warn("admission rejected",
+	if err := p.gate.Admit(r.Context(), req.priority, req.tenant, req.cost); err != nil {
+		if r.Context().Err() != nil {
+			return // the client left while queued
+		}
+		slog.Warn("admission rejected", "err", err.Error(),
 			"model", req.model, "priority", req.priority.String(), "tenant", req.tenant, "path", r.URL.Path)
-		writeJSONError(w, http.StatusServiceUnavailable, "overloaded, try again later")
+		w.Header().Set("Retry-After", strconv.Itoa(p.gate.RetryAfterSecs()))
+		writeJSONError(w, http.StatusTooManyRequests, "overloaded, try again later")
 		return
 	}
 	defer p.gate.ReleaseFor(req.tenant)
@@ -114,7 +130,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.metrics.IncRoute(reason)
 		loraDone := p.sched.loraBegin(backend, req.model)
-		resp, ferr := p.forward(r, backend, body)
+		resp, at, ferr := p.send(r, backend, body)
 		if ferr != nil {
 			slot.Release()
 			loraDone()
@@ -125,7 +141,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			retries++
-			slog.Warn("backend unreachable, retrying",
+			slog.Warn("backend failed before responding, retrying",
 				"backend", backend.Name, "err", ferr.Error())
 			continue // try a different backend
 		}
@@ -135,6 +151,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		latencyMs := time.Since(start).Milliseconds()
 		slot.Release()
 		loraDone()
+		clientGone := res.clientGone || r.Context().Err() != nil
+		switch {
+		case clientGone:
+			at.abandon()
+		case res.err != nil:
+			at.fail()
+		default:
+			at.succeed()
+		}
 
 		// Per-token latency measures pure generation speed so a long answer doesn't
 		// make a backend look slow. Crucially it must EXCLUDE one-time costs — model
@@ -158,9 +183,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// would record a tiny per-token latency and make a broken backend look fast,
 		// pulling more traffic toward it. For the same reason, only pin the
 		// conversation's affinity on success.
-		// Skip learning if the client disconnected mid-stream: the token count is
-		// truncated, so the per-token latency would be misleadingly high.
-		if status >= 200 && status < 300 && r.Context().Err() == nil {
+		// Skip learning from a truncated response (client left or backend died): its
+		// token count is too low, so the per-token latency would be misleadingly high.
+		if status >= 200 && status < 300 && !clientGone && res.err == nil {
 			if perTokenMs > 0 {
 				backend.RecordPerTokenMs(perTokenMs)
 			}
@@ -183,35 +208,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"latency_ms", latencyMs,
 			"tokens", tokens,
 			"per_token_ms", logPerTokenMs,
+			"client_gone", clientGone,
 		)
+		if res.err != nil && !clientGone {
+			slog.Warn("backend failed mid-response, dropping client connection",
+				"backend", backend.Name, "err", res.err.Error())
+			writeStreamError(w, r.URL.Path)
+			// The status line is long gone, and returning normally would make
+			// net/http end the body cleanly: the client would take half an answer
+			// for a whole one. This is net/http's way to drop the connection.
+			panic(http.ErrAbortHandler)
+		}
 		return
 	}
-}
-
-func (p *Proxy) forward(r *http.Request, b *Backend, body []byte) (*http.Response, error) {
-	targetURL := b.URL + r.URL.Path
-	if r.URL.RawQuery != "" {
-		targetURL += "?" + r.URL.RawQuery
-	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	for key, vals := range r.Header {
-		// When the backend has its own credential, never forward the client's
-		// Authorization downstream — we replace it below. Otherwise pass headers
-		// through unchanged (default Ollama needs no auth).
-		if b.apiKey != "" && http.CanonicalHeaderKey(key) == "Authorization" {
-			continue
-		}
-		for _, v := range vals {
-			req.Header.Add(key, v)
-		}
-	}
-	if b.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+b.apiKey)
-	}
-	return p.client.Do(req)
 }
 
 // streamResult reports what stream() observed: the token count and a decode-only
@@ -221,6 +230,8 @@ func (p *Proxy) forward(r *http.Request, b *Backend, body []byte) (*http.Respons
 type streamResult struct {
 	tokens     int
 	perTokenMs int64
+	err        error // backend failed before the response was complete
+	clientGone bool  // writing to the client failed
 }
 
 // stream copies the backend response to the client, flushing each chunk for live
@@ -228,11 +239,7 @@ type streamResult struct {
 func (p *Proxy) stream(w http.ResponseWriter, resp *http.Response) streamResult {
 	defer resp.Body.Close()
 
-	for key, vals := range resp.Header {
-		for _, v := range vals {
-			w.Header().Add(key, v)
-		}
-	}
+	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 
 	// http.Flusher.Flush() pushes each chunk immediately — critical for SSE/streaming tokens.
@@ -248,7 +255,9 @@ func (p *Proxy) stream(w http.ResponseWriter, resp *http.Response) streamResult 
 			}
 			tc.observe(buf[:n])
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return tc.result(firstByteAt) // client disconnected mid-stream
+				res := tc.result(firstByteAt)
+				res.clientGone = true
+				return res
 			}
 			if canFlush {
 				flusher.Flush()
@@ -258,8 +267,9 @@ func (p *Proxy) stream(w http.ResponseWriter, resp *http.Response) streamResult 
 			break
 		}
 		if readErr != nil {
-			slog.Warn("stream read error", "err", readErr.Error())
-			break
+			res := tc.result(firstByteAt)
+			res.err = readErr
+			return res
 		}
 	}
 	return tc.result(firstByteAt)
