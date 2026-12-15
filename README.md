@@ -11,9 +11,41 @@ Put it in front of several Ollama or vLLM machines. It sends every request to th
 
 </div>
 
-<p align="center"><img src="docs/architecture.svg" alt="LoxyRouter architecture: your app sends requests to LoxyRouter, which runs intake, an admission gate, a scheduler and a proxy, reads live GPU state, and forwards each request to the best of your Ollama or vLLM GPU servers" width="900"></p>
-
 Your app changes one URL. LoxyRouter decides which GPU gets each request.
+
+**Good fit:** several Ollama or vLLM servers, where loading models is slow or prompts are long and repeated.<br>
+**Not a fit:** one GPU, or cloud models. [What to use instead](docs/comparison.md)
+
+---
+
+## Architecture
+
+### Single binary
+
+LoxyRouter sits between your apps and your GPU servers, on a laptop, a GPU box or a VM.
+
+<p align="center"><img src="docs/architecture.svg" alt="Apps send a request to LoxyRouter. It checks it, queues it if all servers are full, picks a server and streams the answer back. In the background it reads the state of every server." width="900"></p>
+
+### Kubernetes (unreleased)
+
+Your inference gateway carries the traffic and asks LoxyRouter which pod to use. The picking rules are the same.
+
+<p align="center"><img src="docs/architecture-kubernetes.svg" alt="The gateway asks LoxyRouter which pod to use, then sends the request to that pod. LoxyRouter watches pods through the Kubernetes API and can share counts through Redis." width="900"></p>
+
+### Supported setups
+
+| Setup | Notes |
+|---|---|
+| One machine, several GPUs | One Ollama per GPU. [Example](examples/multi-gpu-ollama) |
+| Several machines, Ollama and vLLM mixed | List them in `config.yaml` |
+| Behind LiteLLM | LiteLLM picks the provider, LoxyRouter the GPU |
+| Kubernetes, with or without an inference gateway † | Helm chart. [Guide](docs/kubernetes.md) |
+| Several LoxyRouter replicas † | Shared state in Redis |
+| Prefill and decode on separate GPUs † | Experimental |
+
+Binaries for Linux and macOS (amd64, arm64) and Windows (amd64). The Docker image is amd64 only. Diagrams of each setup: [Architecture](docs/architecture.md#supported-setups).
+
+† **Unreleased:** in the source, but not in the v0.2.0 download. [How to use it now](docs/README.md#versions).
 
 ---
 
@@ -44,12 +76,12 @@ re-reading it. But each GPU has its own cache, so LoxyRouter sends prompts that 
 
 | Feature | Measured on | Result |
 |---|---|---|
-| Prompt-aware routing | 2× L4, vLLM | **54% faster** first token, **31% more** requests/s |
+| Prompt-aware routing | 2× L4, vLLM, one run | **54% faster** first token (measured on the server), **31% more** requests/s |
 | Model-aware routing | 4× A40, Ollama | **70 s** cold load → **~1 s** warm hit |
 | Failover | A40 | dead backend → other warm GPU in **2.9 s** |
 | Router overhead | A40 | **+8 ms** |
 
-Full setup, honest caveats and how to reproduce: **[docs/benchmarks.md](docs/benchmarks.md)**
+Full setup, what didn't help, and how to reproduce it: **[Benchmarks](docs/benchmarks.md)**
 
 ---
 
@@ -88,6 +120,7 @@ backends:
   - name: gpu-2
     url: "http://10.0.0.2:8000"
     type: vllm
+    models: [your-model-name]   # always list the model of a vLLM server
 ```
 
 ### Or let your coding agent set it up
@@ -102,73 +135,82 @@ Set up LoxyRouter (https://github.com/mageshkrishna/loxy-router) in front of my 
 2. Find my LLM servers: check for Ollama on localhost ports 11434-11437 (GET /api/tags)
    and vLLM on port 8000 (GET /v1/models). Ask me for any remote server addresses.
 3. Write a config.yaml listing every server found, with `type: ollama` or `type: vllm`.
+   For vLLM servers, always set `models:` to the names from GET /v1/models.
    Use the format in docs/configuration.md of that repo.
 4. Start it: `loxy-router -config config.yaml` (listens on :8080).
 5. Verify: GET http://localhost:8080/status must show every backend as "up",
    then send one test chat request to http://localhost:8080/v1/chat/completions.
 6. Find where my app sets its LLM base URL and change it to http://localhost:8080
    (keep the /v1 path if the app uses one). Show me the diff before saving.
-7. If LoxyRouter will be reachable from other machines, add `api_keys` to the config.
+7. If LoxyRouter will be reachable from other machines, add `api_keys` and `backend_api_key` to the config.
 
 Tell me what you found and changed at each step.
 ```
 
 ---
 
-## All features
+## Features
 
-**Routing: which GPU gets the request**
+† = [unreleased](docs/README.md#versions)
 
-| Feature | What it means |
-|---|---|
-| **Model-aware routing** | Sends the request to a GPU that already has the model loaded, so you skip the 25–120 s load. |
-| **Prompt-aware routing** (new) | Requests that start with the same prompt go to the GPU that already cached it, so the first token arrives sooner. |
-| **Conversation pinning** | Send `X-Conversation-Id` and every turn of a chat goes to the same GPU. |
-| **Learns real speed** | Measures how fast each GPU generates tokens and prefers faster ones. One slow cold load doesn't count against a GPU. |
-| **Smart spillover** | If the GPU with the model is overloaded, it's cheaper to load the model on an idle GPU, so LoxyRouter does that. |
-
-**Safety: keeping GPUs alive**
+**Choosing the GPU**
 
 | Feature | What it means |
 |---|---|
-| **Memory guard** | Stops sending work to a GPU above 90% memory (or 90% KV cache on vLLM) before it crashes. |
-| **Hard limits per GPU** | `max_concurrent` is a real ceiling, even when many requests arrive at once. |
-| **Priority queues** | When every GPU is full, `interactive` requests go before `batch` and `background`. Past the queue limit, a fast 429 with `Retry-After`. |
-| **Automatic failover** | If a GPU is unreachable or hangs, the request retries on the next best one, and a GPU that keeps failing is rested. |
-| **No silent half answers** | If a GPU dies mid-answer, the client gets an error instead of a reply that looks finished. |
-| **Graceful shutdown** | On restart it finishes streaming answers already in progress before exiting. |
+| **Model-aware** | Sends the request where the model is already loaded, so you skip the 25–120 s load. |
+| **Prompt-aware** | Requests with the same prompt start go to the GPU that cached it. |
+| **Conversation pinning** | Send `X-Conversation-Id` and every turn goes to the same GPU. |
+| **Learns real speed** | Measures how fast each GPU writes tokens. One slow model load doesn't count against it. |
+| **Smart spillover** | If the right GPU is too busy, loading the model on a free one can be faster. LoxyRouter compares both. |
+| **LoRA-aware** † | Keeps each adapter on GPUs that already have it loaded. |
+| **Exact KV-cache routing** † | Follows vLLM's cache events instead of estimating. Experimental, no gain measured yet. |
+| **Prefill/decode split** † | Reads the prompt on one server and writes the answer on another. Experimental, not yet run on real GPUs. |
 
-**Operations: easy to run**
+**Staying up**
 
 | Feature | What it means |
 |---|---|
-| **Drop-in** | Speaks the OpenAI (`/v1`) and Ollama (`/api`) APIs and never rewrites your request. |
-| **Zero config to start** | Finds Ollama on localhost by itself. |
-| **Monitoring** | Prometheus `/metrics`, a live `/status` page, and a count of why each request went where it did. |
-| **Auth both ways** | API keys for your clients, and a separate key for your GPU servers. Client keys never leak through. |
-| **Custom routing** | Override placement for any model with a one-method Go plugin (`SchedulerPlugin`). |
-| **Exact KV-cache routing** (new, experimental) | Follows vLLM's own cache events to send a prompt to the GPU that really holds it. [Details](docs/routing-features.md) |
-| **LoRA-aware routing** (new) | Keeps each LoRA adapter on GPUs that already have it loaded. |
-| **Tenant fairness** (new) | `X-Tenant` header + weights: one team's batch job can't starve everyone else. |
-| **Prefill/decode split** (new, experimental) | Runs the prompt on one vLLM server and generation on another (NIXL). |
-| **Kubernetes gateway mode** (new) | Plugs into Envoy Gateway, kgateway, agentgateway or Istio as the Gateway API Inference Extension's *endpoint picker*, finds vLLM pods by itself, and scales to many replicas with Redis. Helm chart included. [Guide](docs/kubernetes.md) |
-| **One binary** | No database and no sidecar. Runs on a laptop, a GPU box or Kubernetes. Also ships as a Docker image. |
+| **Hard limit per GPU** | `max_concurrent` is never exceeded, even when many requests arrive at once. |
+| **Memory guard** | Avoids GPUs above 90% memory. |
+| **Priority queue** | When all GPUs are full, `interactive` goes before `batch` and `background`. |
+| **Failover** | If a server doesn't answer, the next best one is tried. |
+| **Circuit breaker** † | A server that keeps failing is rested for 15 s, then tested. |
+| **No silent half answers** † | If a GPU dies mid-answer, the client gets an error, not a reply that looks finished. |
+| **Tenant fairness** † | One team's batch job can't starve everyone else. |
+| **Graceful shutdown** | Running answers are finished before it exits. |
 
-Running several GPUs in one box with Ollama? See [`examples/multi-gpu-ollama`](examples/multi-gpu-ollama).
+**Running it**
+
+| Feature | What it means |
+|---|---|
+| **Drop-in** | Speaks the OpenAI (`/v1`) and Ollama (`/api`) APIs. |
+| **One binary** | No database needed. Finds a local Ollama by itself. |
+| **Monitoring** | Prometheus metrics, a `/status` page, and the reason for every routing decision. |
+| **API keys** | One set for clients, another for your GPU servers. [How they work](docs/security.md#two-kinds-of-keys) |
+| **Kubernetes** † | Endpoint picker for inference gateways, pod discovery, Redis, Helm chart. |
+
+### Know before you start
+
+- Only **Ollama and vLLM** servers.
+- Model lists (`GET /v1/models`) [aren't merged](docs/limits.md#model-lists-come-from-one-server). This affects model menus, for example in Open WebUI.
+- Waiting works across all servers, [not per model](docs/limits.md#queueing-looks-at-all-servers-together).
+- No TLS. Put a proxy in front if it is reachable from outside.
+
+All of them: [Limits](docs/limits.md).
 
 ---
 
-## Learn more
+## Documentation
 
-| | |
-|---|---|
-| [How it works](docs/how-it-works.md) | How a backend is chosen, step by step |
-| [Configuration](docs/configuration.md) | All options, headers, endpoints, production tips |
-| [Kubernetes](docs/kubernetes.md) | Run it as the endpoint picker behind a Gateway API inference gateway |
-| [Benchmarks](docs/benchmarks.md) | Full numbers and how to reproduce them |
-| [When to use what](docs/comparison.md) | LoxyRouter vs nginx, LiteLLM, llama-swap, Olla |
-| [Use cases](docs/use-cases.md) | "I have setup X — does this help?" |
-| [Roadmap](docs/roadmap.md) | What's next |
+| Understand | Run | Decide |
+|---|---|---|
+| [Architecture](docs/architecture.md) | [Configuration](docs/configuration.md) | [Comparison](docs/comparison.md) with nginx, Olla, LiteLLM, llm-d |
+| [How it works](docs/how-it-works.md) | [HTTP API](docs/api.md) | [Use cases](docs/use-cases.md) |
+| [Advanced routing](docs/routing-features.md) | [Kubernetes](docs/kubernetes.md) | [Benchmarks](docs/benchmarks.md) |
+| [Failure handling](docs/failure-handling.md) | [Monitoring](docs/monitoring.md) | [Roadmap](docs/roadmap.md) |
+| [Limits](docs/limits.md) | [Security](docs/security.md) | [Changelog](CHANGELOG.md) |
+| | [Troubleshooting](docs/troubleshooting.md) | [Contributing](CONTRIBUTING.md) |
+| | [Integrations](INTEGRATIONS.md): Open WebUI, Continue, SDKs | |
 
 ## License
 

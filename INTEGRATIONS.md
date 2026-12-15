@@ -1,9 +1,17 @@
 # Integrations
 
-LoxyRouter is a transparent proxy that speaks the OpenAI and Ollama API formats.
-Any tool that works with Ollama or vLLM works with LoxyRouter by changing one URL.
+Any tool that works with Ollama or an OpenAI-compatible server works with LoxyRouter: change its base URL.
 
----
+| Your tool speaks | Base URL |
+|---|---|
+| OpenAI | `http://localhost:8080/v1` |
+| Ollama | `http://localhost:8080` (Ollama servers only, vLLM has no `/api`) |
+
+**If the tool shows a model list,** read [how model lists work](docs/limits.md#model-lists-come-from-one-server) first. With a `models:` list on every server, the menu stays empty and you enter the name by hand.
+
+**If you set `api_keys`,** put the key where the tool asks for an API key.
+
+These examples follow each tool's usual settings. Only `curl` and plain HTTP clients are part of our tests.
 
 ## Install
 
@@ -18,15 +26,19 @@ curl -L https://github.com/mageshkrishna/loxy-router/releases/latest/download/lo
   -o loxy-router && chmod +x loxy-router
 ```
 
-**Docker:**
+**Docker** (the image is for amd64):
 ```bash
-docker pull ghcr.io/mageshkrishna/loxy-router:latest
+docker run -p 8080:8080 -v "$PWD/config.yaml:/config.yaml:ro" \
+  ghcr.io/mageshkrishna/loxy-router:latest -config /config.yaml
 ```
+Inside a container, `localhost` is the container itself. Use real addresses in `config.yaml`.
 
-**From source:**
+**With Go:**
 ```bash
 go install github.com/mageshkrishna/loxy-router@latest
 ```
+
+These give you v0.2.0. For newer features, [build from source](docs/README.md#versions).
 
 ---
 
@@ -48,35 +60,36 @@ SCHEDULER_BACKENDS=http://localhost:11434,http://localhost:11435 ./loxy-router
 
 ## Open WebUI
 
-Open WebUI is the most common Ollama frontend. Point it at LoxyRouter instead:
-
 ```bash
-docker run -d \
-  -e OLLAMA_BASE_URL=http://localhost:8080 \
-  -p 3000:8080 \
+docker run -d -p 3000:8080 \
+  --add-host=host.docker.internal:host-gateway \
+  -e OLLAMA_BASE_URL=http://host.docker.internal:8080 \
   ghcr.io/open-webui/open-webui:main
 ```
 
-No other change needed. Open WebUI talks the OpenAI format — LoxyRouter is transparent.
+Open WebUI runs in a container, so `localhost` wouldn't reach LoxyRouter on your machine.
+
+The model menu comes from `/api/tags`. For it to work, don't set `models:` on your servers, and have the same models on all
+of them. For vLLM servers, add an OpenAI connection with the URL `http://host.docker.internal:8080/v1` in the settings instead.
 
 ---
 
-## Continue.dev (VS Code / JetBrains)
+## Continue (VS Code, JetBrains)
 
-In your `~/.continue/config.json`:
+In `~/.continue/config.yaml`:
 
-```json
-{
-  "models": [
-    {
-      "title": "Llama 3 (via LoxyRouter)",
-      "provider": "ollama",
-      "model": "llama3",
-      "apiBase": "http://localhost:8080"
-    }
-  ]
-}
+```yaml
+name: local
+version: 1.0.0
+schema: v1
+models:
+  - name: Llama 3 (LoxyRouter)
+    provider: ollama
+    model: llama3
+    apiBase: http://localhost:8080
 ```
+
+For vLLM, use `provider: openai` and `apiBase: http://localhost:8080/v1`.
 
 ---
 
@@ -131,7 +144,7 @@ console.log(response.choices[0].message.content);
 
 ## LiteLLM
 
-Use LoxyRouter as a backend in LiteLLM's proxy config:
+LiteLLM handles keys, budgets and cloud models. LoxyRouter chooses the GPU. In LiteLLM's config:
 
 ```yaml
 # litellm_config.yaml
@@ -140,6 +153,11 @@ model_list:
     litellm_params:
       model: ollama/llama3
       api_base: http://localhost:8080
+  - model_name: qwen3-32b            # on vLLM
+    litellm_params:
+      model: openai/qwen3-32b
+      api_base: http://localhost:8080/v1
+      api_key: your-loxyrouter-key   # any text if api_keys isn't set
 ```
 
 ---
@@ -171,22 +189,17 @@ curl http://localhost:8080/v1/chat/completions \
   }'
 ```
 
-> vLLM backends require `Content-Type: application/json`. LoxyRouter forwards headers
-> verbatim, so set it on the client (Ollama is lenient; vLLM is strict).
+> vLLM needs `Content-Type: application/json`, and LoxyRouter doesn't add it. Ollama accepts requests without it.
 
 ---
 
-## Priority & Affinity (Optional Headers)
+## Optional headers
 
-Pass these headers from your client to steer scheduling:
-
-```
-X-Priority: interactive      # low latency, preempts batch (default)
-X-Priority: batch            # high throughput, deferrable
-X-Priority: background       # best effort, shed first under load
-
-X-Conversation-Id: <id>      # pin a conversation to one backend for KV-cache reuse
-```
+| Header | Effect |
+|---|---|
+| `X-Priority: interactive` (default), `batch`, `background` | Order in the queue when all servers are full. Running requests aren't interrupted |
+| `X-Conversation-Id: <id>` | Every turn goes to the same server |
+| `X-Tenant: <name>` ([unreleased](docs/README.md#versions)) | Teams share capacity fairly |
 
 Python example:
 ```python
@@ -204,8 +217,9 @@ response = client.chat.completions.create(
 
 ## Kubernetes
 
-LoxyRouter keeps all state in memory, so run a **single replica** (see the single-instance
-note in the README). Put a TLS-terminating Service/Ingress in front of it.
+For the gateway mode, discovery, the Helm chart and several replicas, see the [Kubernetes guide](docs/kubernetes.md).
+
+The smallest setup works with v0.2.0: one replica and a fixed list of servers.
 
 ```yaml
 apiVersion: apps/v1
@@ -213,43 +227,41 @@ kind: Deployment
 metadata:
   name: loxy-router
 spec:
-  replicas: 1          # single instance: affinity/admission state is in-memory
+  replicas: 1          # more than one needs Redis
   selector:
-    matchLabels:
-      app: loxy-router
+    matchLabels: {app: loxy-router}
   template:
     metadata:
-      labels:
-        app: loxy-router
+      labels: {app: loxy-router}
     spec:
-      terminationGracePeriodSeconds: 35   # ≥ timeouts.shutdown_secs for graceful drain
+      terminationGracePeriodSeconds: 40   # longer than timeouts.shutdown_secs
       containers:
         - name: loxy-router
-          image: ghcr.io/mageshkrishna/loxy-router:latest
+          image: ghcr.io/mageshkrishna/loxy-router:v0.2.0
           ports:
             - containerPort: 8080
           env:
-            - name: SCHEDULER_BACKENDS
-              value: "http://ollama-svc-1:11434,http://ollama-svc-2:11434"
+            - name: SCHEDULER_BACKENDS     # Ollama servers
+              value: "http://ollama-1:11434,http://ollama-2:11434"
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: loxy-router
 spec:
-  selector:
-    app: loxy-router
+  selector: {app: loxy-router}
   ports:
     - port: 8080
-      targetPort: 8080
 ```
+
+Each address must lead to **one** Ollama pod. A normal Service in front of several pods hides which pod has the model.
 
 ---
 
 ## Custom Routing Plugin
 
-Need routing logic LoxyRouter doesn't ship? Implement `SchedulerPlugin` — no fork required.
-Returning `("", nil)` falls through to the built-in scheduler.
+`SchedulerPlugin` is a Go interface with one method. It isn't loaded at runtime: you add a file to the source and build
+your own binary. Returning `("", nil)` leaves the choice to the normal rules.
 
 ```go
 package main
@@ -267,29 +279,13 @@ func (c *CostRouter) Pick(model string, backends []*Backend) (string, error) {
 }
 ```
 
-Register it as the optional final argument to `NewScheduler` in `main.go`:
+Register it as the last argument of `NewScheduler` in `main.go`:
 ```go
 sched := NewScheduler(pool, store, conv, &CostRouter{})
 ```
 
 ---
 
-## Observability
+## Prometheus and Grafana
 
-LoxyRouter exposes Prometheus metrics at `/metrics` (open, no auth):
-
-```
-scheduler_backend_up{backend="ollama-1"}                 1
-scheduler_backend_inflight{backend="ollama-1"}           3
-scheduler_backend_model_warm{backend="ollama-1"}         1
-scheduler_backend_vram_used_pct{backend="ollama-1"}      0.61
-scheduler_backend_queue_depth{backend="ollama-1"}        0
-scheduler_backend_per_token_ms{backend="ollama-1"}       37
-scheduler_gate_inflight                                  5
-scheduler_gate_max_inflight                              16
-scheduler_gate_queued{priority="interactive"}            0
-scheduler_requests_total{backend="ollama-1",status="200"} 1284
-```
-
-Add a Prometheus datasource in Grafana pointed at `http://localhost:8080/metrics`.
-(Metric names carry the `scheduler_` prefix from LoxyRouter's internal package name.)
+Let Prometheus read `http://localhost:8080/metrics`, then use Prometheus as the data source in Grafana. Metrics, queries and alerts: [Monitoring](docs/monitoring.md).

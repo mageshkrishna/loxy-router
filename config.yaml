@@ -1,6 +1,6 @@
 listen: ":8080"
 
-# ── Phase 3 options (all optional) ──────────────────────────────────────────
+# Every option is explained in docs/configuration.md. All of these are optional.
 #
 # api_keys: INBOUND auth (client → scheduler). When set, every /v1, /api, and
 #   /status request must send "Authorization: Bearer <key>". Leave empty to run
@@ -32,8 +32,7 @@ listen: ":8080"
 #
 # Session affinity is automatic: send a stable X-Conversation-Id header and
 # follow-up turns route back to the backend holding that conversation's KV cache.
-# NOTE: affinity (and all scheduler state) is in-memory — run a SINGLE instance
-# behind your load balancer for v1. Multiple instances won't share affinity.
+# Several replicas share these pins through Redis; see "state" below.
 #
 # prefix_routing: send requests that share a prompt prefix (system prompt +
 #   earliest messages) to the backend whose KV/prefix cache already holds it.

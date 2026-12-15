@@ -1,7 +1,21 @@
 # Advanced routing: exact KV cache, LoRA, tenants, prefill/decode
 
+> **Unreleased.** These features are in the source but not in v0.2.0. [How to get them](README.md#versions).
+
 Four features for fleets of vLLM servers. Each one is off or harmless by
 default and falls back to plain routing when the engine can't support it.
+
+**Which one do I need?**
+
+| Your problem | Feature |
+|---|---|
+| Cache hit rate is low although prompts repeat, with several GPUs under pressure | Exact KV-cache routing |
+| Many adapters on one base model, and requests wait for adapter swaps | LoRA-aware routing |
+| One team's jobs make everyone else wait | Tenant fairness |
+| Running answers stutter whenever a long prompt arrives | Prefill/decode split |
+
+**Some words.** *KV cache*: the server's stored work on a prompt, kept in GPU memory in *blocks* of 16 tokens.
+*Prefill*: reading the prompt. *Decode*: writing the answer. *TTFT*: time to first token. *LoRA adapter*: a small add-on that specialises a base model.
 
 | Feature | Turn on | Falls back to |
 |---|---|---|
@@ -116,7 +130,7 @@ one adapter (100%).
 ## Tenant fairness
 
 Without fairness one team's batch job fills the queue, and everyone else waits
-behind it in FIFO order. LoxyRouter's admission gate now does **weighted fair
+behind it in FIFO order. LoxyRouter's admission gate does **weighted fair
 queuing** within each priority:
 
 - Each request gets a virtual finish tag:

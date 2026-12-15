@@ -2,7 +2,7 @@
 # LoxyRouter Helm values. Common setups:
 #
 #   Endpoint picker behind an inference gateway (default):
-#     helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router \
+#     helm install loxy charts/loxy-router \
 #       --set discovery.podSelector.app=vllm-qwen --set discovery.models={qwen}
 #
 #   Several replicas (needs shared state):
@@ -33,10 +33,11 @@ router:
     disabled: false
     bytes: 1024
     maxLoadSkew: 4
-  queue:
+  queue:              # passed as-is, so keys are spelled as in config.yaml
     interactive: 50
     batch: 200
     background: 100
+    # max_wait_secs: 300
   polling:
     healthMs: 5000
     scrapeMs: 2000
@@ -87,7 +88,7 @@ discovery:
   type: vllm
   models: []         # served model names; empty = any model
   vramTotalMb: 0
-  maxConcurrent: 0   # per-pod hard cap; 0 = computed from the KV cache
+  maxConcurrent: 0   # per-pod hard cap; 0 = 20 for vLLM, estimated for Ollama
   # kubernetes: watch the Service's EndpointSlices. A pod that starts
   #   terminating is dropped within milliseconds, the same moment the gateway
   #   drops it (the chart creates the RBAC it needs).
