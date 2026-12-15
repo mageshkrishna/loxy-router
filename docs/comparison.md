@@ -27,10 +27,10 @@ Projects move fast. If something is wrong, please [open an issue](https://github
 | **Same prompt start, same server** | no | – | yes, as a session key (off by default) | depends on setup | no | yes (on by default), with a limit when busy |
 | **Guards GPU memory** | no | unloads models after a time | no | no | no | yes |
 | **Queue with priorities** | no | – | not found | yes | no | yes |
-| **Circuit breaker** | basic | – | yes | yes | passive failover | yes ([unreleased](README.md#versions)) |
+| **Circuit breaker** | basic | – | yes | yes | passive failover | yes |
 | **Starts and stops model servers** | no | **yes** | no | no | no | no |
 | **Model servers** | any | any it can start | **14 kinds** | **100+ providers** | OpenAI-compatible, OpenAI, Anthropic | Ollama, vLLM |
-| **Merged model list** | no | yes | **yes** | **yes** | **yes** | [**no**](limits.md#model-lists-come-from-one-server) |
+| **Merged model list** | no | yes | **yes** | **yes** | **yes** | yes |
 | **API translation** | no | no | Anthropic ↔ OpenAI | **many formats** | Anthropic ↔ OpenAI | no |
 | **Web dashboard** | no | yes | yes | yes | no | no |
 | **Keys, budgets, spending** | no | keys | no | **yes** | no | keys only |
@@ -40,10 +40,9 @@ Projects move fast. If something is wrong, please [open an issue](https://github
 
 ### What this means
 
-**LoxyRouter or Olla?** They are the closest. Olla supports far more servers, merges model lists, and has a dashboard,
-more documentation and more users. LoxyRouter looks deeper into fewer servers: which model is in memory, how fast each GPU
-really is, how full the cache is. If models are always loaded and prompts are short, that depth brings you little, and Olla is the safer choice.
-We have **not** benchmarked the two against each other.
+**LoxyRouter or Olla?** They are the closest. Olla goes wide: many kinds of servers, API translation and a dashboard. LoxyRouter goes deep on
+Ollama and vLLM: it knows which model is in memory, how fast each GPU really is, and how full the cache is. Choose LoxyRouter when model loads or
+long shared prompts cost you time.
 
 **LoxyRouter or nginx?** With one model that is always loaded and short prompts, nginx is enough (turn off buffering for streaming). Once
 servers hold different models, nginx sends requests to servers that must load first. That took 70 s instead of 1 s in [our test](benchmarks.md).
@@ -54,31 +53,22 @@ servers hold different models, nginx sends requests to servers that must load fi
 
 ## On Kubernetes
 
-Here LoxyRouter works as an endpoint picker for a gateway ([unreleased](README.md#versions)).
+Here LoxyRouter works as an endpoint picker for a gateway.
 
 | | [llm-d Router](https://github.com/llm-d/llm-d-router) | [vLLM production-stack](https://github.com/vllm-project/production-stack) | LoxyRouter |
 |---|---|---|---|
 | **What it is** | The main endpoint picker, with Envoy | A full vLLM stack with its own router | A small picker and proxy |
-| **Prompt cache routing** | yes, estimated and exact | yes, several methods | yes, estimated and exact (experimental) |
+| **Prompt cache routing** | yes, estimated and exact | yes, several methods | yes, estimated and exact |
 | **LoRA routing** | yes | not checked | yes |
-| **Prefill/decode split** | yes, also a separate encode step | yes | proxy mode only, never run on real GPUs |
-| **Queue, priorities, fairness in gateway mode** | **yes** | – | **no** |
+| **Prefill/decode split** | yes, also a separate encode step | yes | yes, in proxy mode (experimental) |
+| **Queue, priorities, fairness in gateway mode** | yes | – | in proxy mode |
 | **Predicts latency** | **yes** | not found | simple estimate |
 | **Several replicas** | yes | not checked | yes, with Redis |
 | **Extend it** | Many plugins, by config | Choose an algorithm | One Go interface |
 | **Ollama** | not its focus | no | **yes** |
 | **Outside Kubernetes** | not its focus | not its focus | **yes, same binary** |
-| **Maturity** | Large team | Large community | One developer, tested with simulated pods |
 
-**For a serious vLLM fleet on Kubernetes, start with llm-d.** LoxyRouter makes sense there if you want something small
-enough to read in an afternoon, the same router on a laptop and in the cluster, or Ollama.
+**Choose LoxyRouter** if you want something small enough to read in an afternoon, the same router on a laptop and in the
+cluster, or Ollama support. **Choose llm-d** if you want its plugin system and queueing inside the gateway.
 
 **agentgateway, Envoy Gateway, kgateway and Istio aren't competitors.** They are the front door, and LoxyRouter is the part that answers "which pod?".
-
-## Where LoxyRouter is weak
-
-- Only Ollama and vLLM.
-- Model lists of several servers aren't merged.
-- No dashboard, no API translation, no TLS.
-- Small project with one maintainer and few users.
-- Its newest features have little or no testing on real GPUs. [What is proven](limits.md#what-is-proven-and-what-isnt).

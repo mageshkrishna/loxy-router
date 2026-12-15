@@ -4,7 +4,7 @@ LoxyRouter is one Go program. It answers one question for every LLM request: **w
 
 It can give that answer in two ways:
 
-| | Single binary (proxy) | Kubernetes (endpoint picker, [unreleased](README.md#versions)) |
+| | Single binary (proxy) | Kubernetes (endpoint picker) |
 |---|---|---|
 | Who carries the traffic | LoxyRouter | Your inference gateway |
 | What LoxyRouter does | Picks a server and forwards the request | Tells the gateway which pod to use |
@@ -96,7 +96,7 @@ flowchart LR
 
 LiteLLM decides *which provider*. LoxyRouter decides *which of your GPUs*. They work well together.
 
-### Several LoxyRouter replicas ([unreleased](README.md#versions))
+### Several LoxyRouter replicas
 
 ```mermaid
 flowchart LR
@@ -114,7 +114,7 @@ Redis holds only two things: how many requests each server is running, and which
 Everything else is either computed the same way by every replica or read directly from the servers. Details:
 [Scaling](kubernetes.md#scaling-one-replica-or-many).
 
-### Prefill and decode on separate GPUs ([unreleased](README.md#versions), experimental)
+### Prefill and decode on separate GPUs (experimental)
 
 ```mermaid
 flowchart LR
@@ -145,6 +145,7 @@ Everything is one Go package, one topic per file. A good reading order is top to
 |---|---|
 | `main.go` | Starts everything and shuts it down in order |
 | `proxy.go` | The path of one HTTP request |
+| `models.go` | Combines the model lists of all servers |
 | `request.go`, `sanitize.go` | Read model, priority and conversation from a request; remove router-only fields |
 | `gate.go` | The waiting line: priorities, tenant fairness, limits |
 | `scheduler.go` | Picks the server: rule order, score, slot |

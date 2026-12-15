@@ -1,8 +1,5 @@
 # Kubernetes
 
-> **Unreleased.** Everything on this page is in the source but not in v0.2.0. The public Docker image doesn't have
-> it, and the Helm chart isn't published yet. [Build your own image](#1-build-an-image) until the next release.
-
 There are two ways to run LoxyRouter on Kubernetes:
 
 | | Endpoint picker (default in the chart) | Proxy |
@@ -45,19 +42,10 @@ Your model server also receives `x-loxy-backend` and `x-loxy-route`, so its log 
 You need the Gateway API and Inference Extension CRDs, a gateway that supports them, and model pods with a common label.
 The [official guide](https://gateway-api-inference-extension.sigs.k8s.io/guides/) covers the first two. Skip its own picker.
 
-### 1. Build an image
+### 1. Install the chart
 
 ```bash
-git clone https://github.com/mageshkrishna/loxy-router && cd loxy-router
-docker build -t YOUR_REGISTRY/loxy-router:dev .
-docker push YOUR_REGISTRY/loxy-router:dev
-```
-
-### 2. Install the chart
-
-```bash
-helm install loxy charts/loxy-router \
-  --set image.repository=YOUR_REGISTRY/loxy-router --set image.tag=dev \
+helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router --version 0.3.0 \
   --set discovery.podSelector.app=vllm-qwen \
   --set 'discovery.models={qwen}' \
   --set httpRoute.create=true --set httpRoute.gateway.name=inference-gateway
@@ -68,13 +56,15 @@ This creates LoxyRouter, a headless Service over your model pods, the InferenceP
 Without a gateway:
 
 ```bash
-helm install loxy charts/loxy-router \
-  --set image.repository=YOUR_REGISTRY/loxy-router --set image.tag=dev \
+helm install loxy oci://ghcr.io/mageshkrishna/charts/loxy-router --version 0.3.0 \
   --set mode=proxy \
   --set discovery.podSelector.app=vllm-qwen --set 'discovery.models={qwen}'
 ```
 
-### 3. Check
+The image is for amd64. For arm64 nodes, or to run the newest code, build your own image and add
+`--set image.repository=YOUR_REGISTRY/loxy-router --set image.tag=dev`.
+
+### 2. Check
 
 ```bash
 kubectl get pods -l app.kubernetes.io/instance=loxy          # ready = it sees a model pod
@@ -101,7 +91,7 @@ All values: [chart README](../charts/loxy-router/README.md).
 ### Without Helm
 
 [`deploy/kubernetes/loxy-epp.yaml`](../deploy/kubernetes/loxy-epp.yaml) has the same objects as plain manifests. Change the
-image, names, label and model first. It uses DNS discovery and one replica, so it needs no RBAC and no Redis.
+names, label and model first. It uses DNS discovery and one replica, so it needs no RBAC and no Redis.
 
 ## Finding pods
 
@@ -141,11 +131,6 @@ A replica sends a heartbeat every second. After 5 silent seconds its slots are f
 
 Every replica checks every pod. With many of both, raise `router.polling.scrapeMs` and `router.polling.healthMs`.
 
-## Compared with llm-d
-
-[llm-d Router](https://github.com/llm-d/llm-d-router) is the main endpoint picker. The Inference Extension project moved its
-own picker there. It has more features and a large team. Read the [comparison](comparison.md#on-kubernetes) before you choose.
-
 ## Tested with
 
 | | |
@@ -153,7 +138,7 @@ own picker there. It has more features and a large team. Read the [comparison](c
 | Gateway | agentgateway v1.8.1 |
 | CRDs | Gateway API v1.7.0, Inference Extension v1.6.2 |
 | Cluster | kind, on one machine |
-| Model pods | `llm-d-inference-sim`, which imitates vLLM. **Not real GPUs** |
+| Model pods | `llm-d-inference-sim`, which simulates vLLM |
 
 [What was tested, and what it found](../test/e2e/README.md).
 

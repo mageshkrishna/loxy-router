@@ -38,8 +38,6 @@ A longer file with comments: [`config.yaml`](../config.yaml).
 
 ## All settings
 
-† = [unreleased](README.md#versions).
-
 ### Top level
 
 | Setting | Default | Meaning |
@@ -55,12 +53,12 @@ A longer file with comments: [`config.yaml`](../config.yaml).
 | `name` | required | Any unique name. Used in logs and metrics. Prompt routing depends on it, so renaming a server moves its prompts |
 | `url` | required | Base address, without `/v1` |
 | `type` | `ollama` | `ollama` or `vllm` |
-| `models` | any model | Models this server has. **Always set it for vLLM**, and see [the side effect on model lists](limits.md#model-lists-come-from-one-server) |
+| `models` | any model | Models this server has. **Always set it for vLLM**. Models that aren't in it are hidden from model lists |
 | `max_concurrent` | estimated | Most requests at once. [How it is estimated](how-it-works.md#6-claim-a-slot) |
 | `vram_total_mb` | unknown | Ollama only. Needed for the memory guard and a good `max_concurrent` estimate |
 | `api_key` | `backend_api_key` | Key for this server |
-| `role` † | both | `prefill` or `decode`. [Details](routing-features.md#prefilldecode-disaggregation) |
-| `kv_events_endpoint` † | server's host + `kv_events.port` | Where this vLLM publishes cache events |
+| `role` | both | `prefill` or `decode`. [Details](routing-features.md#prefilldecode-disaggregation) |
+| `kv_events_endpoint` | server's host + `kv_events.port` | Where this vLLM publishes cache events |
 
 **Choosing `max_concurrent`.** Too low wastes GPU time, and too high makes everyone slow. Starting points: Ollama on a GPU
 4–8 (set `OLLAMA_NUM_PARALLEL` to the same number), vLLM on an A100 30–50, CPU 1–2.
@@ -83,7 +81,7 @@ A longer file with comments: [`config.yaml`](../config.yaml).
 | `interactive` | `50` | How many requests of this priority may wait |
 | `batch` | `200` | |
 | `background` | `100` | |
-| `max_wait_secs` † | `300` | Longest wait, then 429. Negative = no limit |
+| `max_wait_secs` | `300` | Longest wait, then 429. Negative = no limit |
 
 For the three sizes, 0 means the default and a negative number means no limit. Requests only wait when [all servers are full](limits.md#queueing-looks-at-all-servers-together).
 
@@ -92,12 +90,12 @@ For the three sizes, 0 means the default and a negative number means no limit. R
 | Setting | Default | Meaning |
 |---|---|---|
 | `response_header_secs` | `120` | Longest wait until a server starts to answer. Must be longer than loading a model |
-| `stream_idle_secs` † | `300` | Longest silence inside an answer, including the wait for the first token. Negative = no limit |
+| `stream_idle_secs` | `300` | Longest silence inside an answer, including the wait for the first token. Negative = no limit |
 | `shutdown_secs` | `30` | How long running requests may finish at shutdown |
 
 [What these protect against](failure-handling.md#timeouts).
 
-### `polling` †
+### `polling`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -106,7 +104,7 @@ For the three sizes, 0 means the default and a negative number means no limit. R
 
 Every replica checks every server. With many of both, use larger values.
 
-### `tenants` †
+### `tenants`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -117,13 +115,13 @@ Every replica checks every server. With many of both, use larger values.
 
 [How sharing works](routing-features.md#tenant-fairness).
 
-### `lora_routing` †
+### `lora_routing`
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `disabled` | `false` | Turn off LoRA-aware routing |
 
-### `kv_events` †
+### `kv_events`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -132,7 +130,7 @@ Every replica checks every server. With many of both, use larger values.
 | `topic` | all | Only follow this ZMQ topic |
 | `tokenize_timeout_ms` | `500` | If tokenizing takes longer, the hash decides |
 
-### `endpoint_picker` †
+### `endpoint_picker`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -142,7 +140,7 @@ Every replica checks every server. With many of both, use larger values.
 | `tls` | `true` | Self-signed certificate, which gateways expect |
 | `fallbacks` | `0` | Also name this many next-best pods. Keep 0 for agentgateway v1.8.1, which rejects lists |
 
-### `discovery` †
+### `discovery`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -153,7 +151,7 @@ Every replica checks every server. With many of both, use larger values.
 | `models`, `vram_total_mb`, `max_concurrent` | | As in `backends`, for every pod found |
 | `interval_secs` | `10` | Time between lookups in `dns` mode |
 
-### `state` †
+### `state`
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -172,12 +170,12 @@ A flag wins over an environment variable, which wins over the file.
 | Flag | Variable | Same as |
 |---|---|---|
 | `-config` | | Path of the file |
-| `-state` † | `LOXY_STATE_BACKEND` | `state.backend` |
-| `-redis-addr` † | `LOXY_REDIS_ADDR` | `state.redis.addr` |
-| | `LOXY_REDIS_USERNAME`, `_PASSWORD`, `_DB`, `_TLS`, `_KEY_PREFIX` † | `state.redis.*` |
-| | `LOXY_REPLICA_ID` † | `state.replica_id` |
-| | `LOXY_EPP_ENABLED` † | `endpoint_picker.enabled` |
-| | `LOXY_DISCOVERY_SERVICE` † | `discovery.service` |
+| `-state` | `LOXY_STATE_BACKEND` | `state.backend` |
+| `-redis-addr` | `LOXY_REDIS_ADDR` | `state.redis.addr` |
+| | `LOXY_REDIS_USERNAME`, `_PASSWORD`, `_DB`, `_TLS`, `_KEY_PREFIX` | `state.redis.*` |
+| | `LOXY_REPLICA_ID` | `state.replica_id` |
+| | `LOXY_EPP_ENABLED` | `endpoint_picker.enabled` |
+| | `LOXY_DISCOVERY_SERVICE` | `discovery.service` |
 | | `SCHEDULER_BACKENDS` | Server list. **Only used without `-config`** |
 
 ## Before production

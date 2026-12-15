@@ -7,9 +7,6 @@
 # Assumes vLLM pods labelled app: vllm-qwen serving on port 8000, and the
 # Gateway API + Inference Extension CRDs already installed. Change the names,
 # label and model to match yours. See docs/kubernetes.md.
-#
-# Image: v0.2.0 (the current :latest) has no endpoint picker. Until the next
-# release, build your own and change `image:` below.
 ---
 # Headless Service: resolves to the IP of every ready vLLM pod. LoxyRouter
 # re-resolves it every few seconds to find pods; no Kubernetes API access needed.
@@ -69,7 +66,7 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: loxy-router
-          image: ghcr.io/mageshkrishna/loxy-router:latest
+          image: ghcr.io/mageshkrishna/loxy-router:v0.3.0
           args: ["-config", "/etc/loxy/config.yaml"]
           ports:
             - name: grpc

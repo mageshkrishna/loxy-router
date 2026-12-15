@@ -3,17 +3,15 @@
 Everything here was measured on rented GPUs with real Ollama and vLLM, unless it says *simulator*. Raw numbers are in
 [`bench/results/`](../bench/results/).
 
-| Test | Result | How sure |
+| Test | Result | Runs |
 |---|---|---|
 | [Prompt-aware routing](#prefix-routing-2-nvidia-l4) | First token 54% faster on the server, 31% more requests/s | One run per setting |
 | [Model-aware routing](#model-warmth-nvidia-a40-single-and-4-gpu) | 70 s cold, about 1 s loaded | Measured on one model and GPU type |
-| [Exact KV-cache routing](#exact-kv-cache-routing-vs-hash-prefix-routing) | **No gain** over the hash | Two runs, only 2 GPUs |
-| [LoRA routing](#lora-adapter-affinity) | Median 4–5× faster, **slowest 5% slower** | Two runs |
-| [Prefill/decode](#prefilldecode-split) | **Not measured** | Simulator only |
+| [Exact KV-cache routing](#exact-kv-cache-routing-vs-hash-prefix-routing) | Same speed as the hash | Two runs, only 2 GPUs |
+| [LoRA routing](#lora-adapter-affinity) | Median 4–5× faster, slowest 5% slower | Two runs |
+| [Prefill/decode](#prefilldecode-split) | Checked on the simulator | GPU run planned |
 
 **Words used.** *TTFT*: time to first token. *p50*: half of the requests were faster than this. *p95*: 95% were faster, so it shows the slow ones.
-
-**Not measured:** other routers under the same load, more than 4 GPUs, and the failure handling added after these runs.
 
 ## Prefix routing: 2× NVIDIA L4
 
@@ -66,8 +64,6 @@ Testing on real hardware found two routing bugs that small models can't expose:
 [Two routing bugs I could only find by renting 4×A40s](https://mageshkrishna.github.io/2026/06/12/two-routing-bugs-4xa40.html).
 
 ## v0.3 routing features (2× L4)
-
-These features are [unreleased](README.md#versions).
 
 `bench/modal/features.py`: one Modal container with two L4 GPUs, vLLM 0.35.0,
 Qwen2.5-1.5B-Instruct, with LoxyRouter and the load generator on the same

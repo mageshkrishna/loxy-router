@@ -117,6 +117,8 @@ func main() {
 	mux := http.NewServeMux()
 	// Proxy and status carry routing/state detail, so they sit behind auth.
 	authed := func(h http.Handler) http.Handler { return authMiddleware(cfg.APIKeys, h) }
+	mux.Handle("GET /v1/models", authed(http.HandlerFunc(proxy.ServeModelList)))
+	mux.Handle("GET /api/tags", authed(http.HandlerFunc(proxy.ServeModelList)))
 	mux.Handle("/v1/", authed(proxy))
 	mux.Handle("/api/", authed(proxy))
 	mux.Handle("/status", authed(statusHandler(pool, store, gate)))

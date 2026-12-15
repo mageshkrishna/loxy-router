@@ -8,21 +8,21 @@
 
 ## Metrics
 
-Names start with `scheduler_`. Rows marked † are [unreleased](README.md#versions).
+Names start with `scheduler_`.
 
 **Servers** (label `backend`)
 
 | Metric | Meaning |
 |---|---|
 | `scheduler_backend_up` | 1 if the server is reachable |
-| `scheduler_backend_tripped` † | 1 while it rests after repeated failures |
+| `scheduler_backend_tripped` | 1 while it rests after repeated failures |
 | `scheduler_backend_inflight` | Requests this replica is running there |
-| `scheduler_backend_inflight_remote` † | Requests other replicas are running there |
+| `scheduler_backend_inflight_remote` | Requests other replicas are running there |
 | `scheduler_backend_model_warm` | 1 if a model is loaded |
 | `scheduler_backend_vram_used_pct` | Memory in use, 0 to 1. vLLM: KV cache. 0 can mean unknown |
 | `scheduler_backend_queue_depth` | Requests waiting inside the server (vLLM) |
 | `scheduler_backend_per_token_ms` | Measured time per token |
-| `scheduler_kv_index_blocks` † | Cache blocks known from KV events (only if turned on) |
+| `scheduler_kv_index_blocks` | Cache blocks known from KV events (only if turned on) |
 
 **Queue**
 
@@ -38,7 +38,7 @@ Names start with `scheduler_`. Rows marked † are [unreleased](README.md#versio
 |---|---|
 | `scheduler_requests_total{backend,status}` | Answers by server and status code. Doesn't include 429 and 503 from LoxyRouter itself |
 | `scheduler_route_decisions_total{reason}` | Which rule chose the server |
-| `scheduler_pd_requests_total{outcome}` † | Prefill/decode: `disaggregated` or `prefill_failed` |
+| `scheduler_pd_requests_total{outcome}` | Prefill/decode: `disaggregated` or `prefill_failed` |
 
 ### Reading the routing reasons
 
@@ -46,12 +46,12 @@ Names start with `scheduler_`. Rows marked † are [unreleased](README.md#versio
 |---|---|
 | `affinity` | It has this conversation |
 | `prefix` | Its turn by prompt hash |
-| `kvcache` † | Its cache events show it holds the prompt |
-| `lora` † | It has the adapter loaded |
+| `kvcache` | Its cache events show it holds the prompt |
+| `lora` | It has the adapter loaded |
 | `score` | It has the shortest expected wait |
 | `plugin` | Your plugin said so |
-| `fallback` † | The gateway's first choice failed |
-| `prefill_*` † | Same reasons, for the prefill step |
+| `fallback` | The gateway's first choice failed |
+| `prefill_*` | Same reasons, for the prefill step |
 
 Mostly `prefix` or `affinity` means caches are being reused. Mostly `score` means prompts are too different, or servers are too unevenly loaded for cache hits.
 

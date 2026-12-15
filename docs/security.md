@@ -40,7 +40,7 @@ another tenant or mark everything as `interactive`. If that matters, set these h
 vLLM and SGLang accept request fields that say **which host to fetch cache data from** (`kv_transfer_params`,
 `bootstrap_host` and similar). From an untrusted client, these could make a GPU server connect to any address.
 LoxyRouter removes them, also when nested or written with escape codes. In gateway mode it can't change the body, so it
-answers 400. This protection is [unreleased](README.md#versions).
+answers 400.
 
 ## What is stored and logged
 

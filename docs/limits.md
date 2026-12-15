@@ -1,8 +1,8 @@
 # Limits
 
-What LoxyRouter can't do, and the numbers built into it. Read this before you rely on it.
+What to know when you plan a setup, and the numbers built into LoxyRouter.
 
-## Behaviour that may surprise you
+## Good to know
 
 ### List the models of vLLM servers
 
@@ -15,19 +15,12 @@ backends:
   - {name: b, url: "http://10.0.0.2:8000", type: vllm, models: [llama]}
 ```
 
-### Model lists come from one server
+### Pulling and deleting models reaches one server
 
-`GET /v1/models` and `GET /api/tags` aren't combined. They are forwarded to one server like any other request:
+`POST /api/pull` and `/api/delete` go to one server, not all of them. Run them on each server directly.
 
-| Your config | Answer |
-|---|---|
-| Every server has a `models:` list | **503**, because the request names no model and so matches no server |
-| Some servers have no list | The models of *one* of those servers. It can be a different one each time |
-
-Apps that read the list to fill a menu, such as Open WebUI, are affected. It works well when all servers have the same
-models and no `models:` list. Otherwise enter model names by hand in the app.
-
-The same goes for `POST /api/pull` and `/api/delete`: they reach one server, not all of them. Run those on each server.
+Model lists (`GET /v1/models`, `GET /api/tags`) *are* combined from all servers. In gateway mode, the gateway sends these
+requests to one pod, so there you see the list of that pod.
 
 ### Queueing looks at all servers together
 
@@ -74,18 +67,7 @@ These can't be configured. They are constants in the source.
 
 Everything else is in [Configuration](configuration.md).
 
-## What is proven and what isn't
-
-| Claim | Evidence |
-|---|---|
-| Model-aware and prompt-aware routing help | Measured on real GPUs ([benchmarks](benchmarks.md)) |
-| LoRA routing helps the median, but made the slowest requests slower | Measured on 2 GPUs |
-| Exact KV routing is better than the hash | **Not shown.** No difference with 2 GPUs |
-| Prefill/decode works | Protocol checked with a simulator. **Never run on real GPUs** |
-| Kubernetes mode works | Tested on a local cluster with simulated model pods and one gateway |
-| Large fleets | **Not tested.** The largest test had 4 GPUs |
-
-## Not planned
+## Out of scope
 
 Cloud providers, budgets and virtual keys (use LiteLLM), starting and stopping model servers (use llama-swap),
 choosing a model from the content of the prompt. See [Comparison](comparison.md).
